@@ -846,6 +846,9 @@ extension MthClient.Op {
         case .abort: return "ABORT"
         case .select: return "SELECT"
         case .delete: return "DELETE"
+        case .fsStat: return "FS_STAT"
+        case .fsList: return "FS_LIST"
+        case .fsDelete: return "FS_DELETE"
         }
     }
 }
