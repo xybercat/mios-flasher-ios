@@ -3,11 +3,10 @@ name: Build unsigned IPA
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -75,12 +74,11 @@ jobs:
           set -euo pipefail
           APP_PATH="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n1)"
           echo "APP_PATH=$APP_PATH"
-          echo "==> 包内布局（应全部位于 .app 根目录）"
           find "$APP_PATH" -maxdepth 1 -mindepth 1 | sort
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP_PATH" out/Payload/
           cd out
-          # -X：不要写入 macOS 扩展属性/AppleDouble，避免签名工具把 __MACOSX 当资源
+          # -X：不写入扩展属性/AppleDouble，避免签名工具把 __MACOSX 当资源
           zip -X -qry MiOSFlasher-1.6.5-unsigned.ipa Payload
           ls -lh MiOSFlasher-1.6.5-unsigned.ipa
 
@@ -107,51 +105,33 @@ jobs:
           APP="adhoc-hotspot/Payload/MiOSFlasher.app"
           codesign --force --sign - --deep --timestamp=none \
             --entitlements Support/MiOSFlasher.entitlements "$APP"
-          echo "==> 签名信息"
-          codesign -dv --verbose=4 "$APP" 2>&1 | sed -n '1,20p'
           echo "==> entitlements"
           codesign -d --entitlements :- "$APP" 2>/dev/null
           cd adhoc-hotspot
           zip -X -qry MiOSFlasher-1.6.5-adhoc-hotspot.ipa Payload
           ls -lh MiOSFlasher-1.6.5-adhoc-hotspot.ipa
 
-      - name: Verify both IPAs
+      - name: Verify IPAs
         run: |
           set -euo pipefail
-          for IPA in out/MiOSFlasher-1.6.5-unsigned.ipa adhoc/MiOSFlasher-1.6.5-adhoc.ipa; do
+          for IPA in out/MiOSFlasher-1.6.5-unsigned.ipa \
+                     adhoc/MiOSFlasher-1.6.5-adhoc.ipa \
+                     adhoc-hotspot/MiOSFlasher-1.6.5-adhoc-hotspot.ipa; do
             echo "===== $IPA"
             unzip -l "$IPA"
-            if unzip -l "$IPA" | grep -q '__MACOSX'; then
-              echo "::error::$IPA 含 __MACOSX 条目"; exit 1
-            fi
+            unzip -l "$IPA" | grep -q '__MACOSX' && { echo "::error::$IPA 含 __MACOSX 条目"; exit 1; }
           done
-          echo "==> ad-hoc 包必须含 _CodeSignature"
-          unzip -l adhoc/MiOSFlasher-1.6.5-adhoc.ipa | grep -q '_CodeSignature/CodeResources' || { echo "::error::缺少 CodeResources"; exit 1; }
+          unzip -l adhoc/MiOSFlasher-1.6.5-adhoc.ipa | grep -q '_CodeSignature/CodeResources' \
+            || { echo "::error::缺少 CodeResources"; exit 1; }
           echo "OK"
 
-      - name: Upload artifacts
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MiOSFlasher-ipa
+          name: MiOSFlasher-1.6.5
           path: |
             out/MiOSFlasher-1.6.5-unsigned.ipa
             adhoc/MiOSFlasher-1.6.5-adhoc.ipa
-          retention-days: 90
-          if-no-files-found: error
-
-      - name: Upload hotspot variant
-        uses: actions/upload-artifact@v4
-        with:
-          name: MiOSFlasher-ipa-hotspot
-          path: adhoc-hotspot/MiOSFlasher-1.6.5-adhoc-hotspot.ipa
-          retention-days: 90
-          if-no-files-found: error
-
-      - name: Attach to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            out/MiOSFlasher-1.6.5-unsigned.ipa
-            adhoc/MiOSFlasher-1.6.5-adhoc.ipa
             adhoc-hotspot/MiOSFlasher-1.6.5-adhoc-hotspot.ipa
+          retention-days: 90
+          if-no-files-found: error

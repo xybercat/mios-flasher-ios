@@ -131,7 +131,7 @@ FS_DELETE payload=C 字符串路径；系统区需 slot=165；应答 i32le(12)=�
 Actions → Build unsigned IPA → Run workflow
 ```
 
-CI 会：跑 48 个协议测试 → `xcodegen generate` → `xcodebuild … CODE_SIGNING_ALLOWED=NO` → 打包 `Payload/` 为 `MiOSFlasher-unsigned.ipa` → 上传 artifact（打 tag 时同时挂到 Release）。
+CI 会：跑 48 个协议测试 → `xcodegen generate` → `xcodebuild … CODE_SIGNING_ALLOWED=NO` → 打包 `Payload/` 为 `MiOSFlasher-unsigned.ipa` → 上传 artifact（只出 artifact，不发布 Release）。
 
 ### 4.2 本地
 
@@ -196,7 +196,7 @@ swift test
    任一项有差异就要把对应逻辑移植进 `MiOSFlasherCore` 并补测试。
    （jadx 偶尔会把某些方法判为"Method not decompiled"，那是反编译失败不是改动，用 `--fallback` 或比对字面量/常量确认。）
 3. **换本地内置资源（可选）**：`unzip -p <apk> assets/xxx > App/Resources/xxx`，并更新 `AppModel.miosAsset` 的 `expectedSize` / `expectedSha256` 与界面版本文案。`App/Resources/*.bin|*.ntm` 已被 `.gitignore` 忽略，只留在本地，不要提交。
-4. **验证 + 云编译**：`swift test`（核心层）→ 推送 → 等 macos-15 Actions → `gh release upload` 更新资产。
+4. **验证 + 云编译**：`swift test`（核心层）→ 推送 main → 等 macos-15 Actions 产出 artifact（不发 tag、不发布 Release）。
 
 ### v1.6.5 同步记录（2026-12-25）
 
