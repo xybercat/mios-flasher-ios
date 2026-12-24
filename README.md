@@ -1,10 +1,10 @@
 # MIOS Flasher · iOS（九号 TFT 2.5.15「米系」仪表固件 / 主题刷写器）
 
-把 Android 版 `miosflasher_v1.6.3.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
+把 Android 版 `miosflasher_v1.6.5.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
 
 > 只用于自己车辆仪表的固件升级与主题维护。刷机有风险，请确认 TFT 版本为 **2.5.15（0x025F）** 再操作。
 >
-> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.6.3 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
+> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.6.5 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
 
 ---
 
@@ -16,7 +16,7 @@
 | 车机 Wi-Fi 参数读取（SSID/密码/IP/端口） | ✅ | ✅ 通过 TFT(35) 寄存器 227/235/239/243 读取 |
 | 加入车机热点 | 代码内 Wi-Fi Direct 自动连接 | ⚠️ **需手动**：系统设置 → 无线局域网 → 选车机 SSID（iOS 禁止第三方 App 无授权加入热点；`NEHotspotConfiguration` 需要专属 entitlement，未签名 IPA 无法使用） |
 | 固件 OTA（TCP 16868） | ✅ | ✅ 同一 BEGIN/WRITE/CRC/RESET 流程、128 B 分块、批量 ack、断点续传 |
-| 主题管理（MTH1，TCP/UDP 16869） | ✅ | ✅ 同一 `MTH1` 报文、8 槽位、分页 LIST、CRC32 逐块校验 |
+| 主题管理（MTH1，TCP/UDP 16869） | ✅ | ✅ 同一 `MTH1` 报文、8 槽位、分页 LIST、CRC32 逐块校验；v1.6.5 起含 `/data` 容量统计、只读文件浏览、残留回收 |
 | 固件包校验（D2X5） | ✅ | ✅ 4 分区 + 4 个 .md5 + 尾部魔数 + xip/MMU/romfs 结构校验全保留 |
 | 内置资源 | APK assets | ⚠️ 仓库不分发第三方固件/主题二进制；本地仅有文件时 App 会启用内置选项并校验 SHA-256，否则使用本地导入 |
 
@@ -48,7 +48,7 @@ Packages/MiOSFlasherCore/     纯 Foundation 的协议核心（可在 Linux/macO
     NinebotFrame.swift        BLE 明文帧、IAP 帧、checksum16、iapCrc
     FirmwareValidator.swift   D2X5 固件包校验
     NtmPackage.swift          NTM1 主题包校验
-    MthClient.swift           MTH1 客户端（hello/catalog/upload/select/delete）
+    MthClient.swift           MTH1 客户端（hello/catalog/upload/select/delete + FS_STAT/FS_LIST/FS_DELETE）
     TftOtaSession.swift       TCP 16868 刷机会话
     Inflate.swift / ZipArchive.swift  手写 raw DEFLATE + 只读 ZIP（读固件内分区）
     VehicleInfo.swift         车型表、版本格式化、IP 解析、Wi-Fi 信息
@@ -104,8 +104,20 @@ ack 帧 `cmd∈7..11`，`index` 即 status；`payload.u16le(1)` 是批量 ack �
 ### 3.4 主题（MTH1，TCP/UDP 16869）
 
 包 = `MTH1` magic + ver + op + slot + status + reqId + offset + length + crc + payload，TCP 额外加 4 B 小端长度前缀。
-op：`HELLO(1)` `LIST(2)` `BEGIN(16)` `DATA(17)` `COMMIT(18)` `ABORT(19)` `SELECT(32)` `DELETE(33)`；响应 `op|0x80`。
-错误码：`2` 车速未归零、`3` 槽位已满、`6` 包非法、`7` 正在 OTA —— 均为致命错误，直接中止。
+op：`HELLO(1)` `LIST(2)` `BEGIN(16)` `DATA(17)` `COMMIT(18)` `ABORT(19)` `SELECT(32)` `DELETE(33)`，v1.6.5 新增 `FS_STAT(48)` `FS_LIST(49)` `FS_DELETE(50)`；响应 `op|0x80`。
+错误码：`2` 车速未归零、`3` 槽位已满、`6` 包非法、`7` 正在 OTA、`8` /data 空间不足（`offset` 回填剩余字节）、`9` 车机内存不足 —— 均为致命错误，直接中止；`1` 请求错误（如旧固件不认 48/49/50）、`4` 读写失败、`5` CRC 失败可重试。
+
+`/data` 三件套布局（v1.6.5）：
+
+```
+FS_STAT  slot=1 表示顺手回收残留；应答 offset=回收字节、slot 字节=回收文件数，
+         u32le(24)=总量 28=剩余 32=已用 36=MiOS 占用 40=残留占用，
+         u16le(44)=块大小，46=MiOS 文件数，47=残留文件数（要求 length≥24 且整包≥48 B）
+FS_LIST  payload=C 字符串路径（须以 /data 开头），offset=起始条目下标，length=4（页大小）；
+         应答 slot 字节=hasMore、i32le(12)=本页条数、i32le(16)=本页字节；
+         条目 72 B：i32 大小 + isDir + tag + name[64]（. / .. 跳过）
+FS_DELETE payload=C 字符串路径；系统区需 slot=165；应答 i32le(12)=回收字节
+```
 
 ---
 
@@ -119,7 +131,7 @@ op：`HELLO(1)` `LIST(2)` `BEGIN(16)` `DATA(17)` `COMMIT(18)` `ABORT(19)` `SELEC
 Actions → Build unsigned IPA → Run workflow
 ```
 
-CI 会：跑 20 个协议测试 → `xcodegen generate` → `xcodebuild … CODE_SIGNING_ALLOWED=NO` → 打包 `Payload/` 为 `MiOSFlasher-unsigned.ipa` → 上传 artifact（打 tag 时同时挂到 Release）。
+CI 会：跑 48 个协议测试 → `xcodegen generate` → `xcodebuild … CODE_SIGNING_ALLOWED=NO` → 打包 `Payload/` 为 `MiOSFlasher-unsigned.ipa` → 上传 artifact（打 tag 时同时挂到 Release）。
 
 ### 4.2 本地
 
@@ -145,7 +157,8 @@ swift test
 2. **读取 Wi-Fi 参数**：点「通过蓝牙读取车机 Wi-Fi 参数」，会拿到车机热点 SSID / 密码 / IP / 端口。
 3. **加入热点**：系统设置 → 无线局域网 → 选择该 SSID（iOS 限制，无法自动加入）→ 回 App 点「测试连通」。
 4. **刷固件**：选包（米系 / 原厂回滚 / 本地导入）→「校验固件包」看分区表 →「开始刷机」。
-5. **管主题**：卡片 ④「刷新目录」→ 上传 `.ntm`（v1.6.3 内置 `xiaomi_os.ntm` 小米澎湃 OS · 光域 / `eva_system01.ntm` / `bmw_id8.ntm` / `ktm_track_big.ntm`）→ 切换 / 删除槽位。
+5. **管主题**：卡片 ④「刷新目录」→ 上传 `.ntm`（v1.6.5 内置 `xiaomi_os.ntm` 小米 HyperOS / `eva_system01.ntm` / `bmw_id8.ntm` / `ktm_track_big.ntm`）→ 切换 / 删除槽位。
+6. **看 `/data` 容量**：卡片 ④ 会显示 `/data` 已用/总量与 MiOS/残留占比；残留不为 0 时点「回收残留」一键清理，或点「浏览 /data」只读查看目录（系统区与使用中的主题文件由车机防呆拒绝删除）。
 
 ### 未签名 IPA 怎么装
 
@@ -166,16 +179,16 @@ swift test
 | 现象 | 根因 | 本版 |
 | --- | --- | --- |
 | BLE「发现服务 超时」+「握手缺少 14 字节 SN 返回值异常」 | 服务/特征发现无超时也不重试；`precomm` 只认 `frame[23..<37]` 的 14 位 SN，仪表应答一旦截断或错位就整体失败 | 发现链路加 8s 看门狗 + 最多 3 次重试；握手最多 3 次，谓词放宽到 ≥23 B，SN 按 **文档偏移 → 帧内扫描 → 蓝牙广播名** 依次解析，并打印 `[0x5B]` 原始应答便于定论 |
-| 目录/切换报「MTH1 包头 应答异常」，删除报 `op=0x21 status=1` | 只走 TCP 且严格单帧校验（Android 的 `tcpExchangeWithReqId` 行为），流里插入一个残留包就整体失败；`DELETE` 只发 slot，offset/length/crc 全 0 → 车机回 `badRequest` | 通道改为 **UDP 优先、TCP 兜底**（对齐 `openSession(preferTcp=false)`）；收发按 `op\|0x80` + `reqId` 匹配，不匹配包丢弃后继续读（UDP 5 次尝试 / 750ms·2800ms，TCP 排空错位帧，帧长合法区间 24..1200）；`SELECT`/`DELETE` 带上 seq + crc |
+| 目录/切换报「MTH1 包头 应答异常」，删除报 `op=0x21 status=1` | 只走 TCP 且严格单帧校验（Android 的 `tcpExchangeWithReqId` 行为），流里插入一个残留包就整体失败；`DELETE` 只发 slot，offset/length/crc 全 0 → 车机回 `badRequest` | 通道改为 **UDP 优先、TCP 兜底**（对齐 `openSession(preferTcp=false)`）；收发按 `op\|0x80` + `reqId` 匹配，不匹配包丢弃后继续读（UDP 5 次尝试 / 750ms·4000ms，TCP 排空错位帧，帧长合法区间 24..1200）；`SELECT`/`DELETE` 带上 seq + crc |
 | 主题上传到 52.1%（196608/377384 B）后失败 | 无断点续传，任何一次丢包都前功尽弃 | 分片 CRC 重试 5 次、断链重连后从已确认偏移续传 6 次、重新对齐上传会话 2 次、整包 CRC 重传 2 次；COMMIT 期间断链抛「提交待确认」而**不盲发 ABORT**，提示刷新目录核对 |
 
-核心层新增 11 项回归测试（帧重组 `len+13`、SN 三级兜底、MTH1 包头匹配、残留包跳过），连同原有 20 项共 **31 项全绿**。
+核心层现有 **48 项用例全绿**（其中 v1.6.5 新增 14 项：`/data` 三件套、`verified` 试跑位、切换应答丢失对账、status 8/9 文案与超时归类）。
 
 ---
 
-## 7. 同步上游更新（上游仓库已到 v1.6.3）
+## 7. 同步上游更新（上游仓库已到 v1.6.5）
 
-上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.6.3**：
+上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.6.5**：
 
 1. **拉新包**：`gh release download <tag> --repo ampm801031-ux/ninebot-tft-miui-firmware`，拿到新 APK 与新资产。
 2. **判协议是否变了**：`jadx -d src --no-res <apk>`，与上一版反编译结果比对
@@ -184,6 +197,29 @@ swift test
    （jadx 偶尔会把某些方法判为"Method not decompiled"，那是反编译失败不是改动，用 `--fallback` 或比对字面量/常量确认。）
 3. **换本地内置资源（可选）**：`unzip -p <apk> assets/xxx > App/Resources/xxx`，并更新 `AppModel.miosAsset` 的 `expectedSize` / `expectedSha256` 与界面版本文案。`App/Resources/*.bin|*.ntm` 已被 `.gitignore` 忽略，只留在本地，不要提交。
 4. **验证 + 云编译**：`swift test`（核心层）→ 推送 → 等 macos-15 Actions → `gh release upload` 更新资产。
+
+### v1.6.5 同步记录（2026-12-25）
+
+| 项目 | v1.6.3 | v1.6.5 |
+| --- | --- | --- |
+| `mios-tft.bin` | 4,162,727 B / `8aaac709…` | **4,165,222 B / `7a0cba32…`**（整包 MD5 `53102c07…`，`nuttx_ap.bin` 2,425,088 B） |
+| `xiaomi_os.ntm` | 886,664 B / `a2c3bc11…` | **833,952 B / `73e8eac8…`**（包内标题已改为「小米 HyperOS」） |
+| `eva_system01.ntm` | 463,316 B / `9014288d…` | **473,620 B / `e80ea5e6…`**（包内标题「EVA 战术」） |
+| `bmw_id8.ntm` | 950,664 B / `d0bfc31a…` | **961,528 B / `ba476951…`** |
+| `ktm_track_big.ntm` | 482,000 B / `de5bf4ad…` | **495,280 B / `422d723a…`** |
+| 原厂 2.5.15 回滚包 | 3,995,664 B / `5e1ad2ce…` | 未变 |
+| iOS 侧 | 1.6.3 build16 | **1.6.5 build17**：移植 MTH1 的 `/data` 文件系统三件套、`verified` 试跑位、切换/提交对账，放宽 Flash 超时；四套内置主题与固件换新 |
+
+反编译比对结论（`jadx --no-res` 逐文件 diff，仅 `ThemeUploadClient` 与 `MainActivity` 有差异，其余 6 个协议类字节一致）：
+
+1. **新增 `/data` 文件系统 RPC**：`MTH_OP_FS_STAT=48`、`MTH_OP_FS_LIST=49`、`MTH_OP_FS_DELETE=50`；LIST 按偏移分页（每页 4 条、条目 72 B：`size/i32 + isDir + tag + name[64]`），DELETE 用 C 字符串路径、系统区需令牌 `165`；条目 `tag` 分四类（系统只读 / MiOS 使用中 / 残留可回收 / MiOS 其他）。已移植为 `MthClient.fsStat(cleanOrphans:)`、`listDirectory(_:)`、`deleteEntry(_:allowSystemDanger:)`。
+2. **目录 + 容量一次取回**：`queryCatalogWithFsStat()` 在同一会话里先 LIST 再 FS_STAT，旧固件对 48 回 `badRequest` 时容量置空（`CatalogSnapshot.fsStat == nil`）。iOS 已同步，卡片 ④ 先照常出槽位、再补容量条。
+3. **超时放宽**：`RPC_FLASH_TIMEOUT_MS 14000 → 20000`、`UDP_FLASH_ATTEMPT_TIMEOUT_MS 2800 → 4000`，且 `isFlashOp` 把 48/49/50 一并算作 Flash 操作。
+4. **新状态码**：`MTH_ERR_NOSPC=8`（`offset` 回填剩余字节，文案给出「剩余 x KB」）、`MTH_ERR_NOMEM=9`（大主题切换的堆竞争），两者进入 fatal 集合，不再按可重试处理。
+5. **试跑位**：LIST 槽位 `base+3 & 1` 为「已转正」，为 0 显示 `[试跑未转正]`。
+6. **对账**：SELECT 应答丢失（Poll timed out）时重连回查目录，命中即回填 `reconciled`；COMMIT 应答丢失时按「已用 + 字节数 + 整包 CRC + slug（+ 是否激活）」对账，命中当成功、确认未写入才 ABORT、说不准仍抛「提交待确认」。
+
+> v1.6.5 说明：固件侧新增全屏「主题管理」列表页、修复 TCS 关闭时切入 X1/X2 的显示问题，并处理了大体积主题切换的内存竞争；四套内置主题全量升级，包内标题有变（小米 →「小米 HyperOS」、EVA →「EVA 战术」），iOS 侧按钮仍沿用产品名，槽位标题以车机回读为准。旧槽位仍不会自动覆盖，上传前先切回内置或删除旧槽位；`/data` 满了先看容量条，用「回收残留」清 `stage.tmp` 一类残留。
 
 ### v1.6.3 同步记录（2026-12-22）
 

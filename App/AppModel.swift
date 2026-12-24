@@ -29,7 +29,7 @@ enum FirmwareChoice: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .mios: return "mios-tft v1.6.3（米系主题）"
+        case .mios: return "mios-tft v1.6.5（米系主题）"
         case .stock: return "原厂 2.5.15 回滚包"
         case .custom: return "本地自定义固件"
         }
@@ -37,7 +37,7 @@ enum FirmwareChoice: String, CaseIterable, Identifiable {
 
     var shortTitle: String {
         switch self {
-        case .mios: return "米系 v1.6.3"
+        case .mios: return "米系 v1.6.5"
         case .stock: return "原厂回滚"
         case .custom: return "自定义"
         }
@@ -60,8 +60,8 @@ enum BuiltinTheme: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .xiaomi: return "小米澎湃 OS · 光域"
-        case .eva: return "EVA 战术蜂窝"
+        case .xiaomi: return "小米 HyperOS"
+        case .eva: return "EVA 战术"
         case .bmw: return "BMW iDrive 8"
         case .ktm: return "KTM 赛道·大数字"
         }
@@ -115,6 +115,9 @@ final class AppModel: ObservableObject {
 
     // MARK: Themes
     @Published var catalog: MthClient.Catalog?
+    @Published var fsStat: MthClient.FsStat?
+    @Published var fsDirPath = "/data"
+    @Published var fsEntries: [MthClient.FsEntry] = []
     @Published var themeStage = "主题传输状态: 待命"
     @Published var themeProgress: Double = 0
     @Published var themeBusy = false
@@ -136,8 +139,8 @@ final class AppModel: ObservableObject {
     private var flashToken: CancelToken?
 
     static let miosAsset = FirmwareAsset(resourceName: "mios-tft",
-                                         expectedSize: 4_162_727,
-                                         expectedSha256: "8aaac7090f0c785706a96bac9c4d962c7eaa532520f1912975cf80536a6dd65b")
+                                         expectedSize: 4_165_222,
+                                         expectedSha256: "7a0cba320f928dc5d0cdc5b36ca7c8ef03cbc5890dc847d625c4c6dfd9bfa3ed")
     static let stockAsset = FirmwareAsset(resourceName: "Stock_TFT_2.5.15_FullAB_Rollback",
                                           expectedSize: 3_995_664,
                                           expectedSha256: "5e1ad2ce64c94f03183f2679c8ab5abc6c83dca2040d34332291b1be55db0a6a")
@@ -194,7 +197,7 @@ final class AppModel: ObservableObject {
         }
         session.start()
         savedKeyCount = keyStore.count()
-        log("miosflasher iOS v1.6.3 初始化完成")
+        log("miosflasher iOS v1.6.5 初始化完成")
         log(AppModel.hasBundledMios
             ? "内置固件 #1: mios-tft.bin (\(AppModel.miosAsset.expectedSize) B)"
             : "未内置 mios-tft.bin，请从本地导入固件")
@@ -683,13 +686,22 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let client = try self.makeThemeClient(host: host)
-                let catalog = try client.catalog()
+                let snapshot = try client.catalogWithFsStat()
                 client.close()
+                let catalog = snapshot.catalog
                 self.ui {
                     self.themeBusy = false
                     self.catalog = catalog
-                    self.themeStage = "主题传输状态: 目录刷新完成 (seq=\(catalog.seq), 激活槽位 #\(catalog.activeSlot == MthClient.builtinSlot ? "内置" : String(catalog.activeSlot)))"
+                    self.fsStat = snapshot.fsStat
+                    let pending = catalog.slots.filter { $0.used && !$0.verified && $0.slot != MthClient.builtinSlot }
+                    let pendingNote = pending.isEmpty ? "" : "，\(pending.count) 个槽位试跑未转正"
+                    self.themeStage = "主题传输状态: 目录刷新完成 (seq=\(catalog.seq), 激活槽位 #\(catalog.activeSlot == MthClient.builtinSlot ? "内置" : String(catalog.activeSlot))\(pendingNote))"
                     self.log("目录刷新: 激活=\(catalog.activeSlot) seq=\(catalog.seq) 上限=\(catalog.maxThemeBytes) B")
+                    if let stat = snapshot.fsStat {
+                        self.log(String(format: "/data 容量: 已用 %.1f KB / 共 %.1f KB（MiOS %.1f KB、残留 %.1f KB）",
+                                        Double(stat.usedBytes) / 1024, Double(stat.totalBytes) / 1024,
+                                        Double(stat.miosBytes) / 1024, Double(stat.orphanBytes) / 1024))
+                    }
                 }
             } catch {
                 self.ui {
@@ -698,6 +710,107 @@ final class AppModel: ObservableObject {
                     self.log("[ERR] \(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    // MARK: - /data 容量与文件管理（v1.6.5 固件新增 FS_STAT / FS_LIST / FS_DELETE）
+
+    /// 一键回收 `/data` 里未被引用的旧主题文件与 `stage.tmp` 残留。
+    func cleanOrphans() {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !themeBusy else { return }
+        themeBusy = true
+        themeStage = "正在回收 /data 残留文件..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let stat = try client.fsStat(cleanOrphans: true)
+                let snapshot = try client.catalogWithFsStat()
+                client.close()
+                self.ui {
+                    self.themeBusy = false
+                    self.fsStat = snapshot.fsStat
+                    if let stat {
+                        self.themeStage = String(format: "残留清理完成: 回收 %.1f KB / ", Double(stat.reclaimedBytes) / 1024) + "\(stat.reclaimedFiles) 个文件"
+                        self.log(String(format: "残留清理: 回收 %.1f KB", Double(stat.reclaimedBytes) / 1024) + "（\(stat.reclaimedFiles) 个文件）")
+                    } else {
+                        self.themeStage = "残留清理完成"
+                    }
+                    self.refreshFsDirIfVisible()
+                }
+            } catch {
+                self.ui {
+                    self.themeBusy = false
+                    self.themeStage = "残留清理失败: \(error.localizedDescription)"
+                    self.log("[ERR] \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// 只读浏览 `/data`（或子目录），同时刷新容量统计。
+    func refreshFsDir(_ path: String = "/data") {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !themeBusy else { return }
+        themeBusy = true
+        themeStage = "正在读取 \(path) ..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let entries = try client.listDirectory(path)
+                let stat = try client.fsStat()
+                client.close()
+                self.ui {
+                    self.themeBusy = false
+                    self.fsDirPath = path
+                    self.fsEntries = entries
+                    self.fsStat = stat
+                    self.themeStage = "\(path): \(entries.count) 项"
+                    self.log("目录 \(path): \(entries.count) 项")
+                }
+            } catch {
+                self.ui {
+                    self.themeBusy = false
+                    self.themeStage = "读取 \(path) 失败: \(error.localizedDescription)"
+                    self.log("[ERR] \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// 删除 `/data` 下的单个文件或空目录（使用中/系统文件由车机侧防呆拒绝）。
+    func deleteFsEntry(_ entry: MthClient.FsEntry) {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !themeBusy else { return }
+        themeBusy = true
+        themeStage = "正在删除 \(entry.fullPath) ..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let freed = try client.deleteEntry(entry.fullPath)
+                let entries = try client.listDirectory(self.fsDirPath)
+                let stat = try client.fsStat()
+                client.close()
+                self.ui {
+                    self.themeBusy = false
+                    self.fsEntries = entries
+                    self.fsStat = stat
+                    self.themeStage = "已删除 \(entry.fullPath)，" + String(format: "回收 %.1f KB", Double(freed) / 1024)
+                    self.log("删除 \(entry.fullPath): " + String(format: "回收 %.1f KB", Double(freed) / 1024))
+                }
+            } catch {
+                self.ui {
+                    self.themeBusy = false
+                    self.themeStage = "删除 \(entry.fullPath) 失败: \(error.localizedDescription)"
+                    self.log("[ERR] \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func refreshFsDirIfVisible() {
+        if !fsEntries.isEmpty || fsDirPath != "/data" {
+            refreshFsDir(fsDirPath)
         }
     }
 
@@ -769,11 +882,13 @@ final class AppModel: ObservableObject {
                     }
                 }
                 let catalog = try client.catalog()
+                let stat = try client.fsStat()
                 client.close()
                 let matched = catalog.slots.contains { $0.used && $0.slot == slot && $0.crc32 == package.fullCrc32 }
                 self.ui {
                     self.themeBusy = false
                     self.themeProgress = 1
+                    self.fsStat = stat
                     if catalog.activeSlot != slot || !matched {
                         self.themeStage = "上传后目录核验不一致 (激活 #\(catalog.activeSlot), 期望 #\(slot))"
                     } else {
@@ -808,10 +923,14 @@ final class AppModel: ObservableObject {
                 client.close()
                 self.ui {
                     self.themeBusy = false
-                    self.themeStage = result.activeSlot == slot
-                        ? "主题切换成功: 槽位 #\(slot)"
-                        : "切换未生效: 当前激活 #\(result.activeSlot)"
-                    self.log("切换槽位 #\(slot) -> 激活 #\(result.activeSlot)")
+                    if result.reconciled {
+                        self.themeStage = "切换应答丢失，目录对账确认已生效: 槽位 #\(result.activeSlot)"
+                    } else {
+                        self.themeStage = result.activeSlot == slot
+                            ? "主题切换成功: 槽位 #\(slot)"
+                            : "切换未生效: 当前激活 #\(result.activeSlot)"
+                    }
+                    self.log("切换槽位 #\(slot) -> 激活 #\(result.activeSlot)\(result.reconciled ? "（目录对账）" : "")")
                     self.refreshCatalog()
                 }
             } catch {

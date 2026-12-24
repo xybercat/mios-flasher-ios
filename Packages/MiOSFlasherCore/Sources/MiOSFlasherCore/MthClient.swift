@@ -24,12 +24,35 @@ public final class MthClient {
         case abort = 19
         case select = 32
         case delete = 33
+        // v1.6.5 固件新增的 /data 分区文件系统三件套
+        case fsStat = 48
+        case fsList = 49
+        case fsDelete = 50
+    }
+
+    /// `/data` 文件管理里的条目分类（Android `FS_TAG_*`）。
+    public enum FsTag: Int {
+        case system = 0
+        case miosProtected = 1
+        case miosOrphan = 2
+        case miosExtra = 3
+
+        public var label: String {
+            switch self {
+            case .system: return "系统只读"
+            case .miosProtected: return "MiOS 使用中"
+            case .miosOrphan: return "残留可回收"
+            case .miosExtra: return "MiOS 其他"
+            }
+        }
     }
 
     public struct SlotInfo: Identifiable {
         public let slot: Int
         public let used: Bool
         public let flags: Int
+        /// v1.6.5：车机已把该槽位试跑转正；`false` 表示 `[试跑未转正]`。
+        public let verified: Bool
         public let size: Int
         public let crc32: UInt32
         public let slug: String
@@ -46,9 +69,48 @@ public final class MthClient {
         public let slots: [SlotInfo]
     }
 
+    /// 目录 + `/data` 容量统计（Android `queryCatalogWithFsStat`）。
+    public struct CatalogSnapshot {
+        public let catalog: Catalog
+        /// 旧固件不支持 FS_STAT 时为 `nil`。
+        public let fsStat: FsStat?
+    }
+
+    public struct FsStat {
+        public let totalBytes: Int
+        public let freeBytes: Int
+        public let usedBytes: Int
+        public let miosBytes: Int
+        public let orphanBytes: Int
+        public let blockSize: Int
+        public let miosFiles: Int
+        public let orphanFiles: Int
+        /// 仅 `cleanOrphans: true` 时有值。
+        public let reclaimedBytes: Int
+        public let reclaimedFiles: Int
+
+        public var usedRatio: Double {
+            guard totalBytes > 0 else { return 0 }
+            return Swift.min(1, Swift.max(0, Double(usedBytes) / Double(totalBytes)))
+        }
+    }
+
+    public struct FsEntry: Identifiable {
+        public let name: String
+        public let fullPath: String
+        public let size: Int
+        public let isDir: Bool
+        public let tag: Int
+        public var id: String { fullPath }
+        public var fsTag: FsTag { FsTag(rawValue: tag) ?? .system }
+        public var isDeletable: Bool { fsTag != .system && fsTag != .miosProtected }
+    }
+
     public struct SelectResult {
         public let activeSlot: Int
         public let seq: UInt32
+        /// `true` 表示切换应答丢失后由目录对账确认（Android `reconciled`）。
+        public let reconciled: Bool
     }
 
     public typealias ProgressHandler = (_ offset: Int, _ total: Int, _ message: String) -> Void
@@ -107,7 +169,7 @@ public final class MthClient {
                      timeout: TimeInterval? = nil) throws -> [UInt8] {
         let reqId = nextReqId()
         let packet = buildPacket(op: op, slot: slot, reqId: reqId, offset: offset, length: length, crc32: crc32, payload: payload)
-        let effectiveTimeout = timeout ?? (MthHeader.isFlashOp(op.rawValue) ? 14.0 : 3.0)
+        let effectiveTimeout = timeout ?? (MthHeader.isFlashOp(op.rawValue) ? 20.0 : 3.0)
         // 通道负责丢弃不匹配包并在截止时间内重试（UDP 5 次 / TCP 排空错位帧），
         // 与 Android 的 udpExchangeWithReqId 行为一致；这里不再整体重发，
         // 否则会在车机已处理请求时制造重复包并加剧流错位。
@@ -152,6 +214,16 @@ public final class MthClient {
     }
 
     public func catalog() throws -> Catalog {
+        return try catalogSnapshot(includeFsStat: false).catalog
+    }
+
+    /// 目录 + `/data` 容量统计（Android `queryCatalogWithFsStat`）：旧固件对
+    /// FS_STAT 回 `badRequest` 时 `fsStat` 为 `nil`，目录本身照常返回。
+    public func catalogWithFsStat() throws -> CatalogSnapshot {
+        return try catalogSnapshot(includeFsStat: true)
+    }
+
+    private func catalogSnapshot(includeFsStat: Bool) throws -> CatalogSnapshot {
         let helloInfo = try hello()
         let listResponse = try listResponse()
         guard listResponse.count >= 536, Int(listResponse.i32le(at: 16)) >= 512 else {
@@ -165,14 +237,163 @@ public final class MthClient {
             let base = index * 64 + 24
             let used = Int(listResponse[base]) != 0
             let flags = Int(listResponse[base + 1])
+            let verified = (Int(listResponse[base + 3]) & 1) != 0
             let size = Int(listResponse.i32le(at: base + 4))
             let crc = listResponse.u32le(at: base + 8)
             let slug = MthClient.boundedCString(listResponse.slice((base + 12)..<(base + 32))) ?? ""
             let titleRaw = MthClient.boundedCString(listResponse.slice((base + 32)..<(base + 64)))
             let title = (titleRaw == nil || titleRaw!.isEmpty) ? "slot_\(index)" : titleRaw!
-            slots.append(SlotInfo(slot: index, used: used, flags: flags, size: size, crc32: crc, slug: slug, title: title))
+            slots.append(SlotInfo(slot: index, used: used, flags: flags, verified: verified,
+                                  size: size, crc32: crc, slug: slug, title: title))
         }
-        return Catalog(activeSlot: activeSlot, activeState: activeState, seq: seq, maxThemeBytes: helloInfo.maxThemeBytes, slots: slots)
+        let catalog = Catalog(activeSlot: activeSlot, activeState: activeState, seq: seq,
+                              maxThemeBytes: helloInfo.maxThemeBytes, slots: slots)
+        var fsStat: FsStat?
+        if includeFsStat {
+            do {
+                fsStat = try fsStatOnSession(cleanOrphans: false)
+            } catch let status as MthStatusError where status.mthStatus == .badRequest {
+                fsStat = nil   // 车机固件还没有 FS_STAT
+            }
+        }
+        return CatalogSnapshot(catalog: catalog, fsStat: fsStat)
+    }
+
+    /// `/data` 容量统计；`cleanOrphans: true` 会在统计时顺手回收未引用的残留。
+    /// 返回 `nil` 表示固件不支持该接口（非清理模式的 `badRequest`）。
+    public func fsStat(cleanOrphans: Bool = false) throws -> FsStat? {
+        do {
+            return try fsStatOnSession(cleanOrphans: cleanOrphans)
+        } catch let status as MthStatusError where status.mthStatus == .badRequest {
+            if cleanOrphans {
+                throw NinebotError.transport("当前车机固件不支持 /data 容量与残留清理接口，请先在卡片 ③ 升级至本版最新 mios-tft 固件")
+            }
+            return nil
+        }
+    }
+
+    private func fsStatOnSession(cleanOrphans: Bool) throws -> FsStat {
+        let response = try rpc(.fsStat, slot: cleanOrphans ? 1 : 0)
+        guard response.count >= 48, Int(response.i32le(at: 16)) >= 24 else {
+            throw NinebotError.transport("/data 分区统计返回长度异常 (\(response.count) B)")
+        }
+        return FsStat(totalBytes: Int(response.u32le(at: 24)),
+                      freeBytes: Int(response.u32le(at: 28)),
+                      usedBytes: Int(response.u32le(at: 32)),
+                      miosBytes: Int(response.u32le(at: 36)),
+                      orphanBytes: Int(response.u32le(at: 40)),
+                      blockSize: Int(response[44]) | (Int(response[45]) << 8),
+                      miosFiles: Int(response[46]),
+                      orphanFiles: Int(response[47]),
+                      reclaimedBytes: cleanOrphans ? Int(response.u32le(at: 12)) : 0,
+                      reclaimedFiles: cleanOrphans ? Int(response[6]) : 0)
+    }
+
+    /// 只读浏览 `/data`（或子目录）：每页 4 条、最多 64 页，排序与 Android
+    /// `listFsDir` 一致（目录在前、`/data/mios` 置顶、其余按名称忽略大小写）。
+    public func listDirectory(_ path: String = "/data") throws -> [FsEntry] {
+        let normalized = try MthClient.normalizeDataPath(path, allowRoot: true)
+        let payload = MthClient.cStringBytes(normalized)
+        var entries = [FsEntry]()
+        var startIndex = 0
+        do {
+            for _ in 0..<64 {
+                let response = try rpc(.fsList, slot: 0, offset: startIndex, length: 4, payload: payload)
+                let hasMore = Int(response[6]) & 0xFF
+                let count = Int(response.i32le(at: 12))
+                let bytes = Int(response.i32le(at: 16))
+                guard count >= 0, count <= 4, bytes >= count * 72, response.count >= count * 72 + 24 else {
+                    throw NinebotError.transport("目录分页返回异常 (cnt=\(count), len=\(response.count))")
+                }
+                for index in 0..<count {
+                    let base = index * 72 + 24
+                    let size = Int(response.u32le(at: base))
+                    let isDir = Int(response[base + 4]) != 0
+                    let tag = Int(response[base + 5])
+                    guard let name = MthClient.rawCString(response, offset: base + 8, maxLength: 64),
+                          !name.isEmpty, name != ".", name != ".." else { continue }
+                    let fullPath = normalized == "/data" ? "/data/\(name)" : "\(normalized)/\(name)"
+                    entries.append(FsEntry(name: name, fullPath: fullPath, size: size, isDir: isDir, tag: tag))
+                }
+                if count == 0 || hasMore == 0 { break }
+                startIndex += count
+            }
+        } catch let status as MthStatusError where status.mthStatus == .badRequest {
+            throw NinebotError.transport("无法打开目录 \(normalized)（路径不存在，或当前车机固件尚未升级至支持 /data 文件管理的最新版本）")
+        }
+        return entries.sorted(by: MthClient.fsEntryOrder)
+    }
+
+    /// 删除 `/data` 下的文件或空目录，返回回收的字节数。
+    /// `allowSystemDanger` 对应 Android 的系统区删除令牌 `165`，界面默认不给。
+    @discardableResult
+    public func deleteEntry(_ path: String, allowSystemDanger: Bool = false) throws -> Int {
+        let normalized = try MthClient.normalizeDataPath(path, allowRoot: false)
+        guard normalized != "/data/mios" else {
+            throw NinebotError.validation("禁止删除 /data/mios 主题根目录")
+        }
+        do {
+            let response = try rpc(.fsDelete,
+                                   slot: allowSystemDanger ? MthClient.fsDeleteSystemToken : 0,
+                                   payload: MthClient.cStringBytes(normalized))
+            return Int(response.u32le(at: 12))
+        } catch let status as MthStatusError {
+            switch status.mthStatus {
+            case .badRequest:
+                throw NinebotError.transport("车机拒绝删除 \(normalized)（使用中的 MiOS 槽位/目录文件受防呆保护，或文件已不存在）")
+            case .io:
+                throw NinebotError.transport("删除 \(normalized) 失败（若为文件夹，仅支持删除空文件夹；否则为 /data 分区读写错误）")
+            default:
+                throw status
+            }
+        }
+    }
+
+    /// 系统区删除令牌（Android `MTH_FS_DELETE_SYS_TOKEN`）。
+    public static let fsDeleteSystemToken = 165
+
+    private static func normalizeDataPath(_ path: String, allowRoot: Bool) throws -> String {
+        var trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 5 && trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        if trimmed == "/data" {
+            guard allowRoot else {
+                throw NinebotError.validation("禁止操作 /data 根目录")
+            }
+            return trimmed
+        }
+        guard trimmed.hasPrefix("/data/"),
+              !trimmed.contains("//"),
+              !trimmed.contains("/../"),
+              !trimmed.hasSuffix("/.."),
+              !trimmed.contains("/./"),
+              !trimmed.hasSuffix("/.") else {
+            throw NinebotError.validation("仅允许访问 /data 分区下的合法路径: \(path)")
+        }
+        return trimmed
+    }
+
+    private static func cStringBytes(_ text: String) -> [UInt8] {
+        var out = [UInt8](text.utf8)
+        out.append(0)
+        return out
+    }
+
+    private static func rawCString(_ bytes: [UInt8], offset: Int, maxLength: Int) -> String? {
+        guard offset >= 0, offset < bytes.count else { return nil }
+        let limit = Swift.min(bytes.count, offset + maxLength)
+        var end = offset
+        while end < limit && bytes[end] != 0 { end += 1 }
+        return String(decoding: bytes[offset..<end], as: UTF8.self)
+    }
+
+    private static func fsEntryOrder(_ lhs: FsEntry, _ rhs: FsEntry) -> Bool {
+        if lhs.isDir != rhs.isDir { return lhs.isDir }
+        let lhsRoot = lhs.fullPath == "/data/mios"
+        let rhsRoot = rhs.fullPath == "/data/mios"
+        if lhsRoot != rhsRoot { return lhsRoot }
+        return lhs.name.lowercased() < rhs.name.lowercased()
     }
 
     /// UDP transports only carry 256-byte catalog pages, so mirror the Android
@@ -332,8 +553,18 @@ public final class MthClient {
             } catch let status as MthStatusError {
                 throw status
             } catch {
-                // 链路在 COMMIT 期间断开：槽位可能已写入 Flash，不能再发 ABORT
-                throw MthIndeterminateCommitError(slot: slot)
+                // 链路在 COMMIT 期间断开：槽位可能已写入 Flash，不能再发 ABORT。
+                // 先按 Android `reconcileCommittedSlot` 重连核对目录：
+                // 命中 → 当作成功；确认未写入 → 复用原错误（外层会 ABORT）；说不准 → 提交待确认。
+                switch reconcileCommit(slot: slot, package: package, requireActive: autoActivate) {
+                case .committed:
+                    progress?(package.totalBytes, package.totalBytes, "提交应答丢失，目录对账确认槽位 #\(slot) 已写入")
+                    return slot
+                case .absent:
+                    throw error
+                case .unknown:
+                    throw MthIndeterminateCommitError(slot: slot)
+                }
             }
 
             let installed = Int(commitResponse.i32le(at: 12))
@@ -353,12 +584,91 @@ public final class MthClient {
     }
 
     public func select(slot: Int, expectedSeq: UInt32, expectedCrc: UInt32, enforceIdentity: Bool) throws -> SelectResult {
-        let response = try rpc(.select,
-                               slot: slot,
-                               offset: enforceIdentity ? Int(expectedSeq) : 0,
-                               length: enforceIdentity ? 1 : 0,
-                               crc32: enforceIdentity ? expectedCrc : 0)
-        return SelectResult(activeSlot: Int(response[6]), seq: response.u32le(at: 20))
+        do {
+            let response = try rpc(.select,
+                                   slot: slot,
+                                   offset: enforceIdentity ? Int(expectedSeq) : 0,
+                                   length: enforceIdentity ? 1 : 0,
+                                   crc32: enforceIdentity ? expectedCrc : 0)
+            return SelectResult(activeSlot: Int(response[6]), seq: response.u32le(at: 20), reconciled: false)
+        } catch let status as MthStatusError {
+            throw status
+        } catch {
+            // Android v1.6.5：切换请求已下发但应答丢失（Poll timed out）时，
+            // 重连后回查目录对账，确认切换其实已经生效的情况不再误报失败。
+            guard let factory = channelFactory else { throw error }
+            channel.close()
+            channel = try factory()
+            if let reconciled = try reconcileSelectedSlot(target: slot,
+                                                          expectedCrc: expectedCrc,
+                                                          enforceIdentity: enforceIdentity) {
+                return reconciled
+            }
+            throw error
+        }
+    }
+
+    private func reconcileSelectedSlot(target: Int, expectedCrc: UInt32, enforceIdentity: Bool) throws -> SelectResult? {
+        for attempt in 0..<MthClient.maxReconcileAttempts {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.12) }
+            do {
+                let listResponse = try listResponse()
+                guard listResponse.count >= 536 else { continue }
+                let activeSlot = Int(listResponse[6])
+                let seq = listResponse.u32le(at: 20)
+                guard activeSlot == target else { continue }
+                if target == MthClient.builtinSlot {
+                    return SelectResult(activeSlot: activeSlot, seq: seq, reconciled: true)
+                }
+                if target >= 0 && target < MthClient.maxSlots {
+                    let base = target * 64 + 24
+                    let used = Int(listResponse[base]) != 0
+                    let crc = listResponse.u32le(at: base + 8)
+                    if used && (!enforceIdentity || crc == expectedCrc) {
+                        return SelectResult(activeSlot: activeSlot, seq: seq, reconciled: true)
+                    }
+                }
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+
+    private enum CommitReconcile {
+        case committed
+        case absent
+        case unknown
+    }
+
+    /// Android `reconcileCommittedSlot`：COMMIT 应答丢失后重新连一次车机，
+    /// 按「槽位已用 + 字节数 + 整包 CRC + slug（+ 是否已激活）」核对是否已落盘。
+    private func reconcileCommit(slot: Int, package: NtmPackage, requireActive: Bool) -> CommitReconcile {
+        guard slot >= 0, slot < MthClient.maxSlots, let factory = channelFactory else { return .unknown }
+        channel.close()
+        guard let fresh = try? factory() else { return .unknown }
+        channel = fresh
+        var lastState = CommitReconcile.unknown
+        for attempt in 0..<MthClient.maxReconcileAttempts {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.12) }
+            guard let listResponse = try? listResponse(), listResponse.count >= 536 else {
+                lastState = .unknown
+                continue
+            }
+            let activeSlot = Int(listResponse[6])
+            let base = slot * 64 + 24
+            let used = Int(listResponse[base]) != 0
+            let size = Int(listResponse.i32le(at: base + 4))
+            if used && size == package.totalBytes {
+                let crc = listResponse.u32le(at: base + 8)
+                let slug = MthClient.boundedCString(listResponse.slice((base + 12)..<(base + 32))) ?? ""
+                if crc == package.fullCrc32, slug == package.slug, (!requireActive || activeSlot == slot) {
+                    return .committed
+                }
+            }
+            lastState = .absent
+        }
+        return lastState
     }
 
     public func delete(slot: Int, expectedSeq: UInt32, expectedCrc: UInt32, enforceIdentity: Bool) throws {

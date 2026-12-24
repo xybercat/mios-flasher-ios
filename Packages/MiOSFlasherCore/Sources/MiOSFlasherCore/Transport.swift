@@ -44,12 +44,22 @@ public enum MthHeader {
             && response.u32le(at: 8) == reqId
     }
 
-    /// COMMIT / SELECT / DELETE touch Flash and may take seconds.
+    /// COMMIT / SELECT / DELETE 以及 /data 文件系统三件套（STAT / LIST / DELETE）
+    /// 都touch Flash、可能耗时数秒：Android `MthSession.rpcWithReqId` 把
+    /// `18/32/33/48/49/50` 一并按 flash 超时处理（v1.6.5 起 20 s）。
     public static func isFlashOp(_ op: UInt8) -> Bool {
         let base = op & 0x7F
-        return base == MthClient.Op.commit.rawValue
-            || base == MthClient.Op.select.rawValue
-            || base == MthClient.Op.delete.rawValue
+        switch base {
+        case MthClient.Op.commit.rawValue,
+             MthClient.Op.select.rawValue,
+             MthClient.Op.delete.rawValue,
+             MthClient.Op.fsStat.rawValue,
+             MthClient.Op.fsList.rawValue,
+             MthClient.Op.fsDelete.rawValue:
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -72,10 +82,14 @@ public enum MthStatus: Int {
     case crc = 5
     case badNtm = 6
     case busyOta = 7
+    /// v1.6.5 新增：`/data` 分区剩余空间不足（ENOSPC），`offset` 回填剩余字节数。
+    case noSpace = 8
+    /// v1.6.5 新增：车机运行内存不足（ENOMEM，大体积主题切换/提交时的堆竞争）。
+    case noMemory = 9
 
     var isFatal: Bool {
         switch self {
-        case .moving, .full, .badNtm, .busyOta: return true
+        case .moving, .full, .badNtm, .busyOta, .noSpace, .noMemory: return true
         default: return false
         }
     }
@@ -89,6 +103,8 @@ public enum MthStatus: Int {
         case .crc: return "传输 CRC32 校验失败"
         case .badNtm: return "车机拒绝了该主题包 (NTM1 格式或指令越界校验未通过)"
         case .busyOta: return "车机正在升级固件，暂不可上传主题"
+        case .noSpace: return "车机 /data 分区剩余空间不足 (ENOSPC)，请点击「/data 文件管理」清理残留或删除旧主题"
+        case .noMemory: return "车机运行内存不足 (status=9)，请先退出设置/音乐等卡片返回主仪表，或重启车机后再试"
         case .badRequest: return "车机返回请求错误 (status=1)"
         }
     }
@@ -108,6 +124,10 @@ public struct MthStatusError: LocalizedError {
     public var mthStatus: MthStatus { MthStatus(rawValue: status) ?? .badRequest }
 
     public var errorDescription: String? {
+        if mthStatus == .noSpace, responseOffset > 0 {
+            return String(format: "车机 /data 分区剩余空间不足 (剩余 %.1f KB)，请点击「/data 文件管理」清理残留或删除旧主题 (status=%d, slot=%d, offset=%d)",
+                          Double(responseOffset) / 1024.0, status, responseSlot, responseOffset)
+        }
         return mthStatus.message + " (status=\(status), slot=\(responseSlot), offset=\(responseOffset))"
     }
 }

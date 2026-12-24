@@ -78,7 +78,8 @@ final class TcpRpcChannel: RpcChannel {
 /// Mirrors Android's `udpExchangeWithReqId`: up to 5 attempts, each one
 /// discarding every datagram whose magic/version/op/reqId does not match the
 /// pending request and reading on until the per-attempt deadline
-/// (750 ms, or 2800 ms for Flash operations).
+/// (750 ms, or 4000 ms for Flash operations — v1.6.5 raised it from 2800 ms,
+/// because large themes make COMMIT/SELECT/FS_STAT answers slow).
 final class UdpRpcChannel: RpcChannel {
     private let channel: NWChannel
     private let attempts: Int
@@ -89,7 +90,7 @@ final class UdpRpcChannel: RpcChannel {
     var label: String { "UDP \(channel.port)" }
 
     private static let normalTimeout: TimeInterval = 0.75
-    private static let flashTimeout: TimeInterval = 2.8
+    private static let flashTimeout: TimeInterval = 4.0
 
     init(host: String, port: UInt16 = UInt16(MthClient.defaultPort), attempts: Int = 5) {
         channel = NWChannel(host: host, port: port, useUDP: true)

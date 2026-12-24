@@ -194,7 +194,7 @@ struct ContentView: View {
                     OtaCard(showFirmwarePicker: $showFirmwarePicker, confirmFlash: $confirmFlash)
                     ThemeCard(showThemePicker: $showThemePicker)
                     LogCard()
-                    Text("协议移植自 miosflasher_v1.6.3.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
+                    Text("协议移植自 miosflasher_v1.6.5.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
                         .font(.system(size: 10))
                         .foregroundColor(Palette.muted)
                         .multilineTextAlignment(.center)
@@ -574,7 +574,7 @@ struct OtaCard: View {
                 Text("· 刷写中保持仪表供电，切勿断电或远离热点")
                 Text("· 完成后仪表自动重启并校验 A/B 分区（30–60 秒）")
                 Text("· 回滚请选择「原厂 2.5.15 回滚包」，流程完全一致")
-                Text("· 本版支持 mios-tft v1.6.3：全车型 E/C/F/D/ES/S 档位适配、EXT_GEAR_RAW (199) 原始档位寄存器，向后兼容旧主题")
+                Text("· 本版支持 mios-tft v1.6.5：固件级全屏「主题管理」列表页、四套内置主题全量升级、TCS 关闭切入 X1/X2 显示修复，向后兼容旧主题")
             }
             .font(.system(size: 10))
             .foregroundColor(Palette.muted)
@@ -616,6 +616,7 @@ struct ThemeCard: View {
     @EnvironmentObject private var model: AppModel
     @Binding var showThemePicker: Bool
     @State private var pendingDelete: MthClient.SlotInfo?
+    @State private var pendingFsDelete: MthClient.FsEntry?
 
     var body: some View {
         CardContainer(title: "④ 主题管理 (MTH1 / NTM1)",
@@ -648,9 +649,16 @@ struct ThemeCard: View {
                                 .foregroundColor(Palette.muted)
                                 .frame(width: 42, alignment: .leading)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(slot.used ? slot.title : "(空槽位)")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(slot.used ? Palette.text : Palette.muted)
+                                HStack(spacing: 4) {
+                                    Text(slot.used ? slot.title : "(空槽位)")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(slot.used ? Palette.text : Palette.muted)
+                                    if slot.used && !slot.verified {
+                                        Text("[试跑未转正]")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundColor(Palette.amber)
+                                    }
+                                }
                                 Text(slot.used ? "\(slot.slug) · \(slot.size) B" : "未写入")
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundColor(Palette.muted)
@@ -687,6 +695,91 @@ struct ThemeCard: View {
                     .foregroundColor(Palette.muted)
             }
 
+            if let stat = model.fsStat {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("/data 容量")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(Palette.text)
+                        Spacer()
+                        Text(String(format: "%.1f / %.1f KB", Double(stat.usedBytes) / 1024, Double(stat.totalBytes) / 1024))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(Palette.muted)
+                    }
+                    ProgressView(value: stat.usedRatio)
+                        .progressViewStyle(LinearProgressViewStyle(tint: Palette.amber))
+                    HStack(spacing: 6) {
+                        Pill(text: "MiOS \(stat.miosBytes / 1024) KB", color: Palette.blue)
+                        Pill(text: "残留 \(stat.orphanBytes / 1024) KB",
+                             color: stat.orphanBytes > 0 ? Palette.amber : Palette.muted)
+                        Pill(text: "空闲 \(stat.freeBytes / 1024) KB", color: Palette.green)
+                    }
+                    HStack(spacing: 8) {
+                        ActionButton(title: "回收残留", icon: "trash.slash", color: Palette.amber,
+                                     disabled: model.themeBusy) {
+                            model.cleanOrphans()
+                        }
+                        if model.fsDirPath == "/data" {
+                            ActionButton(title: "浏览 /data", icon: "folder", disabled: model.themeBusy) {
+                                model.refreshFsDir("/data")
+                            }
+                        } else {
+                            ActionButton(title: "返回 /data", icon: "arrow.uturn.left", disabled: model.themeBusy) {
+                                model.refreshFsDir("/data")
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 4)
+            }
+
+            if !model.fsEntries.isEmpty {
+                VStack(spacing: 4) {
+                    HStack {
+                        Text(model.fsDirPath)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundColor(Palette.muted)
+                        Spacer()
+                        Text("\(model.fsEntries.count) 项 · 只读浏览")
+                            .font(.system(size: 9))
+                            .foregroundColor(Palette.muted)
+                    }
+                    ForEach(model.fsEntries) { entry in
+                        HStack(spacing: 6) {
+                            Image(systemName: entry.isDir ? "folder.fill" : "doc")
+                                .font(.system(size: 10))
+                                .foregroundColor(Palette.muted)
+                            Text(entry.name)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(entry.isDir ? Palette.blue : Palette.text)
+                                .lineLimit(1)
+                                .onTapGesture {
+                                    if entry.isDir { model.refreshFsDir(entry.fullPath) }
+                                }
+                            Spacer()
+                            Pill(text: entry.fsTag.label,
+                                 color: entry.fsTag == .system ? Palette.muted
+                                     : entry.fsTag == .miosOrphan ? Palette.amber : Palette.blue)
+                            Text(entry.isDir ? "DIR" : "\(entry.size) B")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundColor(Palette.muted)
+                            if entry.isDeletable {
+                                Button {
+                                    pendingFsDelete = entry
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(Palette.red)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.themeBusy)
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+
             VStack(spacing: 8) {
                 ForEach(AppModel.availableBuiltinThemes) { theme in
                     ActionButton(title: "上传内置 \(theme.title)", icon: "paintpalette",
@@ -705,7 +798,7 @@ struct ThemeCard: View {
                 }
             }
 
-            Text("· v1.6.3 已内置 小米澎湃 OS·光域（置顶）/ EVA / BMW iDrive 8 / KTM 赛道四套主题；旧槽位不会自动覆盖，请先切回内置或删除旧槽位")
+            Text("· v1.6.5 已内置 小米 HyperOS（置顶）/ EVA / BMW iDrive 8 / KTM 赛道四套全量升级主题；旧槽位不会自动覆盖，请先切回内置或删除旧槽位")
                 .font(.system(size: 10))
                 .foregroundColor(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -729,6 +822,16 @@ struct ThemeCard: View {
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
+        }
+        .confirmationDialog("从 /data 删除 \(pendingFsDelete?.fullPath ?? "")？",
+                            isPresented: Binding(get: { pendingFsDelete != nil },
+                                                 set: { if !$0 { pendingFsDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let entry = pendingFsDelete { model.deleteFsEntry(entry) }
+                pendingFsDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingFsDelete = nil }
         }
         .sheet(isPresented: $showThemePicker) {
             DocumentPicker(
