@@ -6,7 +6,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-13, macos-14, macos-15, macos-latest, macos-15-intel]
+        os: [macos-26, macos-26-intel, macos-15, macos-13]
     runs-on: ${{ matrix.os }}
     steps:
       - run: sw_vers; uname -m
