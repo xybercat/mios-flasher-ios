@@ -29,7 +29,7 @@ enum FirmwareChoice: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .mios: return "mios-tft v1.6.5（米系主题）"
+        case .mios: return "mios-tft \(AppModel.upstreamTag)（米系主题）"
         case .stock: return "原厂 2.5.15 回滚包"
         case .custom: return "本地自定义固件"
         }
@@ -37,7 +37,7 @@ enum FirmwareChoice: String, CaseIterable, Identifiable {
 
     var shortTitle: String {
         switch self {
-        case .mios: return "米系 v1.6.5"
+        case .mios: return "米系 \(AppModel.upstreamTag)"
         case .stock: return "原厂回滚"
         case .custom: return "自定义"
         }
@@ -232,6 +232,14 @@ final class AppModel: ObservableObject {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         return "build \(version)"
     }
+
+    /// 界面上的 iOS 版本：直接读 Info.plist（project.yml 的 MARKETING_VERSION），避免再出现写死的旧版本号。
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    /// 同步的上游固件版本标记，界面与固件包文案统一引用这里。
+    static let upstreamTag = "v1.6.5"
 
     /// 扫描 App 自己的 Documents（含 Inbox）目录，列出可直接导入的 .bin / .ntm。
     /// Info.plist 里 UIFileSharingEnabled = true，所以用户可以在
@@ -521,7 +529,7 @@ final class AppModel: ObservableObject {
         switch choice {
         case .mios:
             let data = try loadBundled(AppModel.miosAsset)
-            return (data, "米系 mios-tft v1.6.3")
+            return (data, "米系 mios-tft \(AppModel.upstreamTag)")
         case .stock:
             let data = try loadBundled(AppModel.stockAsset)
             return (data, "原厂 2.5.15 回滚包")

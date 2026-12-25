@@ -249,7 +249,7 @@ struct HeaderCard: View {
                 Spacer()
             }
             HStack(spacing: 6) {
-                Pill(text: "v1.6.3 iOS", color: Palette.blue)
+                Pill(text: "v\(AppModel.appVersion) iOS", color: Palette.blue)
                 Pill(text: model.buildLabel, color: Palette.muted)
                 Pill(text: model.bluetoothReady ? "蓝牙已就绪" : "蓝牙未就绪",
                      color: model.bluetoothReady ? Palette.green : Palette.amber)
