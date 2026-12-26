@@ -1,5 +1,6 @@
 name: Build unsigned IPA
 
+# 只产未签名 IPA：不签名、不上传 Release、不发 tag，产物只留在 Actions artifact 里。
 on:
   push:
     branches: [main]
@@ -16,20 +17,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Fetch bundled MIOS assets from upstream v1.6.5
+      - name: Fetch bundled MIOS assets from upstream v1.7.0
         run: |
           set -euo pipefail
           mkdir -p App/Resources
-          curl -fsSL -o /tmp/miosflasher_v1.6.5.apk \
-            https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/download/v1.6.5/miosflasher_v1.6.5.apk
-          unzip -j -o /tmp/miosflasher_v1.6.5.apk 'assets/*' -d App/Resources
+          curl -fsSL -o /tmp/miosflasher_v1.7.0.apk \
+            https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/download/v1.7.0/miosflasher_v1.7.0.apk
+          unzip -j -o /tmp/miosflasher_v1.7.0.apk 'assets/*' -d App/Resources
           cat > /tmp/asset.sha256 <<'SUMS'
-          7a0cba320f928dc5d0cdc5b36ca7c8ef03cbc5890dc847d625c4c6dfd9bfa3ed  App/Resources/mios-tft.bin
+          3bf0d7548cee21c1129e62ce8e591570edc0dcaecdfad8f0909a10778386fded  App/Resources/mios-tft.bin
           5e1ad2ce64c94f03183f2679c8ab5abc6c83dca2040d34332291b1be55db0a6a  App/Resources/Stock_TFT_2.5.15_FullAB_Rollback.bin
           e80ea5e6d96458d6ef809e499b2cd52168902905ed93574c370896fc480f5860  App/Resources/eva_system01.ntm
           ba476951b4cdb0fc5dbadf4d528b89354e91f66129dd672a3a47207de6c5fc71  App/Resources/bmw_id8.ntm
           422d723a6f079c358e5a325cbe1919559d1780c13b4090e8a6d898f03e87c565  App/Resources/ktm_track_big.ntm
-          73e8eac8f5a917b805d7e597a60b93c493f5386ce80bf4c7a3b2daa2106a2111  App/Resources/xiaomi_os.ntm
+          6bfce2b6486d51de5bfbf761a129de78b257e4d16bc8621b65090e365d2e3868  App/Resources/xiaomi_os.ntm
           SUMS
           sha256sum -c /tmp/asset.sha256
           ls -lh App/Resources
@@ -78,60 +79,23 @@ jobs:
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP_PATH" out/Payload/
           cd out
-          # -X：不写入扩展属性/AppleDouble，避免签名工具把 __MACOSX 当资源
-          zip -X -qry MiOSFlasher-1.6.5-unsigned.ipa Payload
-          ls -lh MiOSFlasher-1.6.5-unsigned.ipa
+          # -X：不写入扩展属性/AppleDouble，避免 __MACOSX 条目混进 IPA
+          zip -X -qry MiOSFlasher-1.7.0-unsigned.ipa Payload
+          ls -lh MiOSFlasher-1.7.0-unsigned.ipa
 
-      - name: Ad-hoc sign (adds LC_CODE_SIGNATURE + _CodeSignature/CodeResources)
+      - name: Verify IPA
         run: |
           set -euo pipefail
-          rm -rf adhoc && mkdir -p adhoc/Payload
-          cp -R "out/Payload/MiOSFlasher.app" adhoc/Payload/
-          APP="adhoc/Payload/MiOSFlasher.app"
-          codesign --force --sign - --deep --timestamp=none "$APP"
-          echo "==> 签名信息"
-          codesign -dv --verbose=4 "$APP" 2>&1 | sed -n '1,20p'
-          echo "==> CodeResources"
-          ls -l "$APP/_CodeSignature"
-          cd adhoc
-          zip -X -qry MiOSFlasher-1.6.5-adhoc.ipa Payload
-          ls -lh MiOSFlasher-1.6.5-adhoc.ipa
-
-      - name: Ad-hoc sign with HotspotConfiguration entitlement (可选变体)
-        run: |
-          set -euo pipefail
-          rm -rf adhoc-hotspot && mkdir -p adhoc-hotspot/Payload
-          cp -R "out/Payload/MiOSFlasher.app" adhoc-hotspot/Payload/
-          APP="adhoc-hotspot/Payload/MiOSFlasher.app"
-          codesign --force --sign - --deep --timestamp=none \
-            --entitlements Support/MiOSFlasher.entitlements "$APP"
-          echo "==> entitlements"
-          codesign -d --entitlements :- "$APP" 2>/dev/null
-          cd adhoc-hotspot
-          zip -X -qry MiOSFlasher-1.6.5-adhoc-hotspot.ipa Payload
-          ls -lh MiOSFlasher-1.6.5-adhoc-hotspot.ipa
-
-      - name: Verify IPAs
-        run: |
-          set -euo pipefail
-          for IPA in out/MiOSFlasher-1.6.5-unsigned.ipa \
-                     adhoc/MiOSFlasher-1.6.5-adhoc.ipa \
-                     adhoc-hotspot/MiOSFlasher-1.6.5-adhoc-hotspot.ipa; do
-            echo "===== $IPA"
-            unzip -l "$IPA"
-            unzip -l "$IPA" | grep -q '__MACOSX' && { echo "::error::$IPA 含 __MACOSX 条目"; exit 1; }
-          done
-          unzip -l adhoc/MiOSFlasher-1.6.5-adhoc.ipa | grep -q '_CodeSignature/CodeResources' \
-            || { echo "::error::缺少 CodeResources"; exit 1; }
+          IPA=out/MiOSFlasher-1.7.0-unsigned.ipa
+          unzip -l "$IPA"
+          if unzip -l "$IPA" | grep -q '__MACOSX'; then echo "::error::$IPA 含 __MACOSX 条目"; exit 1; fi
+          if unzip -l "$IPA" | grep -q '_CodeSignature/CodeResources'; then echo "::error::$IPA 不应包含签名"; exit 1; fi
           echo "OK"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MiOSFlasher-1.6.5
-          path: |
-            out/MiOSFlasher-1.6.5-unsigned.ipa
-            adhoc/MiOSFlasher-1.6.5-adhoc.ipa
-            adhoc-hotspot/MiOSFlasher-1.6.5-adhoc-hotspot.ipa
+          name: MiOSFlasher-1.7.0
+          path: out/MiOSFlasher-1.7.0-unsigned.ipa
           retention-days: 90
           if-no-files-found: error

@@ -139,8 +139,8 @@ final class AppModel: ObservableObject {
     private var flashToken: CancelToken?
 
     static let miosAsset = FirmwareAsset(resourceName: "mios-tft",
-                                         expectedSize: 4_165_222,
-                                         expectedSha256: "7a0cba320f928dc5d0cdc5b36ca7c8ef03cbc5890dc847d625c4c6dfd9bfa3ed")
+                                         expectedSize: 4_156_779,
+                                         expectedSha256: "3bf0d7548cee21c1129e62ce8e591570edc0dcaecdfad8f0909a10778386fded")
     static let stockAsset = FirmwareAsset(resourceName: "Stock_TFT_2.5.15_FullAB_Rollback",
                                           expectedSize: 3_995_664,
                                           expectedSha256: "5e1ad2ce64c94f03183f2679c8ab5abc6c83dca2040d34332291b1be55db0a6a")
@@ -197,7 +197,7 @@ final class AppModel: ObservableObject {
         }
         session.start()
         savedKeyCount = keyStore.count()
-        log("miosflasher iOS v1.6.5 初始化完成")
+        log("miosflasher iOS v\(AppModel.appVersion) 初始化完成（上游 \(AppModel.upstreamTag)）")
         log(AppModel.hasBundledMios
             ? "内置固件 #1: mios-tft.bin (\(AppModel.miosAsset.expectedSize) B)"
             : "未内置 mios-tft.bin，请从本地导入固件")
@@ -239,7 +239,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 同步的上游固件版本标记，界面与固件包文案统一引用这里。
-    static let upstreamTag = "v1.6.5"
+    static let upstreamTag = "v1.7.0"
 
     /// 扫描 App 自己的 Documents（含 Inbox）目录，列出可直接导入的 .bin / .ntm。
     /// Info.plist 里 UIFileSharingEnabled = true，所以用户可以在
@@ -721,7 +721,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - /data 容量与文件管理（v1.6.5 固件新增 FS_STAT / FS_LIST / FS_DELETE）
+    // MARK: - /data 容量与文件管理（v1.6.5 固件起新增 FS_STAT / FS_LIST / FS_DELETE）
 
     /// 一键回收 `/data` 里未被引用的旧主题文件与 `stage.tmp` 残留。
     func cleanOrphans() {

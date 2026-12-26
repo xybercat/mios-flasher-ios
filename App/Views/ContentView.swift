@@ -194,7 +194,7 @@ struct ContentView: View {
                     OtaCard(showFirmwarePicker: $showFirmwarePicker, confirmFlash: $confirmFlash)
                     ThemeCard(showThemePicker: $showThemePicker)
                     LogCard()
-                    Text("协议移植自 miosflasher_v1.6.5.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
+                    Text("协议移植自 miosflasher_v\(AppModel.upstreamTag).apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
                         .font(.system(size: 10))
                         .foregroundColor(Palette.muted)
                         .multilineTextAlignment(.center)
@@ -574,7 +574,7 @@ struct OtaCard: View {
                 Text("· 刷写中保持仪表供电，切勿断电或远离热点")
                 Text("· 完成后仪表自动重启并校验 A/B 分区（30–60 秒）")
                 Text("· 回滚请选择「原厂 2.5.15 回滚包」，流程完全一致")
-                Text("· 本版支持 mios-tft v1.6.5：固件级全屏「主题管理」列表页、四套内置主题全量升级、TCS 关闭切入 X1/X2 显示修复，向后兼容旧主题")
+                Text("· 本版支持 mios-tft v1.7.0：内置固件换新（电池总压/电流走 0x91→0x94 扩展读，车把自定义键短按/长按独立接管并开放 EXT 292..296），置顶「小米澎湃 OS · 光域」主题新增 SU7 Ultra 赛道测速弹射秒表；MTH1 协议未变，向后兼容旧固件")
             }
             .font(.system(size: 10))
             .foregroundColor(Palette.muted)
@@ -798,7 +798,7 @@ struct ThemeCard: View {
                 }
             }
 
-            Text("· v1.6.5 已内置 小米 HyperOS（置顶）/ EVA / BMW iDrive 8 / KTM 赛道四套全量升级主题；旧槽位不会自动覆盖，请先切回内置或删除旧槽位")
+            Text("· v1.7.0 已内置 小米 HyperOS（置顶，新版含赛道测速）/ EVA / BMW iDrive 8 / KTM 四套主题；旧槽位不会自动覆盖，更新前请先切回内置或删除旧槽位")
                 .font(.system(size: 10))
                 .foregroundColor(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)

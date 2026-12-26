@@ -1,10 +1,10 @@
 # MIOS Flasher · iOS（九号 TFT 2.5.15「米系」仪表固件 / 主题刷写器）
 
-把 Android 版 `miosflasher_v1.6.5.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
+把 Android 版 `miosflasher_v1.7.0.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
 
 > 只用于自己车辆仪表的固件升级与主题维护。刷机有风险，请确认 TFT 版本为 **2.5.15（0x025F）** 再操作。
 >
-> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.6.5 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
+> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.7.0 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
 
 ---
 
@@ -186,9 +186,9 @@ swift test
 
 ---
 
-## 7. 同步上游更新（上游仓库已到 v1.6.5）
+## 7. 同步上游更新（上游仓库已到 v1.7.0）
 
-上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.6.5**：
+上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.7.0**：
 
 1. **拉新包**：`gh release download <tag> --repo ampm801031-ux/ninebot-tft-miui-firmware`，拿到新 APK 与新资产。
 2. **判协议是否变了**：`jadx -d src --no-res <apk>`，与上一版反编译结果比对
@@ -196,7 +196,30 @@ swift test
    任一项有差异就要把对应逻辑移植进 `MiOSFlasherCore` 并补测试。
    （jadx 偶尔会把某些方法判为"Method not decompiled"，那是反编译失败不是改动，用 `--fallback` 或比对字面量/常量确认。）
 3. **换本地内置资源（可选）**：`unzip -p <apk> assets/xxx > App/Resources/xxx`，并更新 `AppModel.miosAsset` 的 `expectedSize` / `expectedSha256` 与界面版本文案。`App/Resources/*.bin|*.ntm` 已被 `.gitignore` 忽略，只留在本地，不要提交。
-4. **验证 + 云编译**：`swift test`（核心层）→ 推送 main → 等 macos-15 Actions 产出 artifact（不发 tag、不发布 Release）。
+4. **验证 + 云编译**：`swift test`（核心层）→ 推送 main → 等 macos-15 Actions 产出 **唯一一个未签名 IPA** 的 artifact（不签名、不发 tag、不发布 Release）。
+
+### v1.7.0 同步记录（2026-12-26）
+
+| 项目 | v1.6.5 | v1.7.0 |
+| --- | --- | --- |
+| `mios-tft.bin` | 4,165,222 B / `7a0cba32…` | **4,156,779 B / `3bf0d754…`**（整包 MD5 `9afe587c…`，`nuttx_ap.bin` 2,425,600 B） |
+| `xiaomi_os.ntm` | 833,952 B / `73e8eac8…` | **868,600 B / `6bfce2b6…`**（包内标题仍为「小米 HyperOS」，新增 SU7 Ultra 赛道测速弹射秒表） |
+| `eva_system01.ntm` | 473,620 B / `e80ea5e6…` | 未变 |
+| `bmw_id8.ntm` | 961,528 B / `ba476951…` | 未变 |
+| `ktm_track_big.ntm` | 495,280 B / `422d723a…` | 未变 |
+| 原厂 2.5.15 回滚包 | 3,995,664 B / `5e1ad2ce…` | 未变 |
+| iOS 侧 | 1.6.5 build17 | **1.7.0 build18**：内置固件与置顶主题换新；MTH1 协议无改动 |
+
+反编译比对结论（`jadx --no-res` 逐文件 diff `v1.6.5` ↔ `v1.7.0`）：`ThemeUploadClient`、`VehicleBleClient`、`WifiTftOtaClient`、`NinebotEncryption2`、`PairingKeyStore`、`WifiP2pHelper`、`VehicleModelCatalog` **七个协议类全部字节一致**，只有 `MainActivity` 的 20 行差异，且全是常量与文案——即 **1.7.0 是纯固件/主题侧更新，刷写协议未变**，iOS 侧不需要动 `MiOSFlasherCore` 的任何逻辑，只更新内置资源、`expectedSize`/`expectedSha256`、版本号与界面文案。
+
+`MainActivity` 的 20 行差异明细：
+
+1. `SHA256_MIOS_TFT` `7a0cba32…` → `3bf0d754…`；`SIZE_MIOS_TFT` `4165222` → `4156779`。
+2. 启动日志与标题文案 `v1.6.5` → `v1.7.0`。
+3. 「安全说明」与刷写按钮文案改为 v1.7.0 更新点。
+4. 刷写成功提示里的版本号同步。
+
+> v1.7.0 说明（固件侧，不影响 iOS 刷写流程）：AP 总线桥接由原厂 `0x91` 切到 `0x94` 扩展读通道读实时动力电池总压与电流（兼容 `0x01:0xB1` 主控 ADC 兜底、8 次失联重探、`25..130 V` 过滤与 8 s 超时归零）；车把自定义快捷键短按/长按独立接管并掉电保存（长按默认一键开关 25 码限速，短按可切「切换仪表主题」或「主题自定义」），向 NTM1 开放 `EXT 292..296`；行驶平均能耗走 `EXT 290/291`；内置兜底 UI 精简释放 14.4 KB A7 代码空间。置顶的 `xiaomi_os.ntm` 新增 SU7 Ultra「赛道测速」弹射起步秒表（驻车全屏、过 1.0 km/h 自动起表、锁 0-25/0-50/0-75/0-100 四档成绩）、四栏功率/电压遥测卡片。**换主题包不会自动覆盖正在启用的旧槽位，更新 `xiaomi_os.ntm` 前请先切回内置或删除旧槽位。**
 
 ### v1.6.5 同步记录（2026-12-25）
 

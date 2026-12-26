@@ -14,13 +14,13 @@ final class PackageValidationTests: XCTestCase {
 
     func testInflateAndFirmwareValidation() throws {
         let firmware = try fixture("mios-tft", "bin")
-        XCTAssertEqual(firmware.count, 4_165_222)
+        XCTAssertEqual(firmware.count, 4_156_779)
         let info = try FirmwareValidator.validate(firmware)
         XCTAssertEqual(info.partitions.count, 4)
         XCTAssertEqual(info.versionLabel, "2.5.15")
-        XCTAssertEqual(Hex.encode(info.md5), "53102c07ae013d38e3bedd5ad5064bad")
+        XCTAssertEqual(Hex.encode(info.md5), "9afe587cae7d1c51685987c82621ae9b")
         let apPart = info.partitions.first { $0.name == "nuttx_ap.bin" }
-        XCTAssertEqual(apPart?.size, 2_425_088)
+        XCTAssertEqual(apPart?.size, 2_425_600)
         let xipPart = info.partitions.first { $0.name == "nuttx_a7_psram_xip.bin" }
         XCTAssertEqual(xipPart?.size, 4_698_116)
     }
@@ -54,8 +54,8 @@ final class PackageValidationTests: XCTestCase {
         let package = try NtmPackage.validate(theme)
         XCTAssertEqual(package.slug, "xiaomi_os")
         XCTAssertEqual(package.title, "小米 HyperOS")
-        XCTAssertEqual(package.totalBytes, 833_952)
-        XCTAssertEqual(package.fullCrc32, 0xD4B1_5546)
+        XCTAssertEqual(package.totalBytes, 868_600)
+        XCTAssertEqual(package.fullCrc32, 0x9AFA_6CAD)
     }
 
     func testBMWId8ThemePackageValidation() throws {
