@@ -118,6 +118,10 @@ final class AppModel: ObservableObject {
     @Published var fsStat: MthClient.FsStat?
     @Published var fsDirPath = "/data"
     @Published var fsEntries: [MthClient.FsEntry] = []
+    @Published var smartRange: MthClient.SmartRange?
+    @Published var smartRangeBusy = false
+    @Published var smartRangeAhInput = UserDefaults.standard.string(forKey: "last_smart_range_ah") ?? ""
+    @Published var smartRangeStage = "智能续航状态: 未查询（点「刷新目录」读取当前配置与学习诊断）"
     @Published var themeStage = "主题传输状态: 待命"
     @Published var themeProgress: Double = 0
     @Published var themeBusy = false
@@ -139,8 +143,8 @@ final class AppModel: ObservableObject {
     private var flashToken: CancelToken?
 
     static let miosAsset = FirmwareAsset(resourceName: "mios-tft",
-                                         expectedSize: 4_156_779,
-                                         expectedSha256: "3bf0d7548cee21c1129e62ce8e591570edc0dcaecdfad8f0909a10778386fded")
+                                         expectedSize: 4_165_157,
+                                         expectedSha256: "d150fbf27ffccf94c002f0da34424456d1d4e997369b519f3092e631f6bf8eef")
     static let stockAsset = FirmwareAsset(resourceName: "Stock_TFT_2.5.15_FullAB_Rollback",
                                           expectedSize: 3_995_664,
                                           expectedSha256: "5e1ad2ce64c94f03183f2679c8ab5abc6c83dca2040d34332291b1be55db0a6a")
@@ -239,7 +243,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 同步的上游固件版本标记，界面与固件包文案统一引用这里。
-    static let upstreamTag = "v1.7.0"
+    static let upstreamTag = "v1.7.1"
 
     /// 扫描 App 自己的 Documents（含 Inbox）目录，列出可直接导入的 .bin / .ntm。
     /// Info.plist 里 UIFileSharingEnabled = true，所以用户可以在
@@ -701,6 +705,13 @@ final class AppModel: ObservableObject {
                     self.themeBusy = false
                     self.catalog = catalog
                     self.fsStat = snapshot.fsStat
+                    if let rng = snapshot.smartRange {
+                        self.smartRange = rng
+                        self.smartRangeStage = AppModel.smartRangeSummary(rng)
+                    } else {
+                        self.smartRange = nil
+                        self.smartRangeStage = "智能续航状态: 当前车机固件暂不支持智能续航 v2 (0x40/0x41)，请先在卡片 ③ 刷入本版最新 mios-tft 固件"
+                    }
                     let pending = catalog.slots.filter { $0.used && !$0.verified && $0.slot != MthClient.builtinSlot }
                     let pendingNote = pending.isEmpty ? "" : "，\(pending.count) 个槽位试跑未转正"
                     self.themeStage = "主题传输状态: 目录刷新完成 (seq=\(catalog.seq), 激活槽位 #\(catalog.activeSlot == MthClient.builtinSlot ? "内置" : String(catalog.activeSlot))\(pendingNote))"
@@ -754,6 +765,162 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - 智能续航 v2（v1.7.1 固件新增 RANGE_GET(64) / RANGE_SET(65)）
+
+    /// 单独查询智能续航状态（不重取整份目录）。
+    func refreshSmartRange() {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !smartRangeBusy else { return }
+        smartRangeBusy = true
+        smartRangeStage = "智能续航状态: 正在查询…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let rng = try client.smartRange()
+                client.close()
+                self.ui {
+                    self.smartRangeBusy = false
+                    self.smartRange = rng
+                    self.smartRangeStage = rng.map(AppModel.smartRangeSummary)
+                        ?? "智能续航状态: 当前车机固件暂不支持智能续航 v2 (0x40/0x41)，请先在卡片 ③ 刷入本版最新 mios-tft 固件"
+                    if let rng { self.log("智能续航: seq=\(rng.seq) 容量=\(AppModel.ahText(rng.capacityDah)) 状态=\(rng.state)") }
+                }
+            } catch {
+                self.ui {
+                    self.smartRangeBusy = false
+                    self.smartRangeStage = "智能续航查询失败: \(error.localizedDescription)"
+                    self.log("[ERR] 智能续航查询失败: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// 写入标称容量并启用；`capacityDah == 0` 表示关闭并恢复原厂续航。
+    func applySmartRange(capacityDah: Int, resetLearning: Bool) {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !smartRangeBusy else { return }
+        guard capacityDah == 0 || (capacityDah >= MthClient.rangeCapacityMinDah && capacityDah <= MthClient.rangeCapacityMaxDah) else {
+            notice = "电池容量需在 10.0 ~ 250.0 Ah 之间"
+            return
+        }
+        smartRangeBusy = true
+        let actionDesc: String = capacityDah == 0
+            ? "关闭智能续航并恢复原厂续航"
+            : String(format: "%@智能续航 (%@)", resetLearning ? "重置并启用" : "保存并启用", AppModel.ahText(capacityDah))
+        smartRangeStage = "正在向车机写入智能续航配置: \(actionDesc) ..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let rng = try client.configureSmartRange(capacityDah: capacityDah, resetLearning: resetLearning)
+                client.close()
+                let savedAh = AppModel.ahText(capacityDah)
+                self.ui {
+                    self.smartRangeBusy = false
+                    self.smartRange = rng
+                    self.smartRangeStage = AppModel.smartRangeSummary(rng)
+                    if capacityDah == 0 {
+                        self.notice = "已关闭智能续航，车机已恢复原厂续航显示"
+                        self.log("[16869] 已关闭智能续航 (seq=\(rng.seq))")
+                    } else {
+                        self.smartRangeAhInput = savedAh
+                        UserDefaults.standard.set(savedAh, forKey: "last_smart_range_ah")
+                        self.notice = String(format: "智能续航已生效: %@ | 当前表显 %.1f km（预计满电 %.1f km）",
+                                             savedAh, Double(rng.displayRangeDkm) / 10, Double(rng.fullRangeDkm) / 10)
+                        self.log("[16869] 智能续航已生效: \(savedAh) seq=\(rng.seq)")
+                    }
+                }
+            } catch {
+                self.ui {
+                    self.smartRangeBusy = false
+                    self.smartRangeStage = "智能续航配置失败: \(error.localizedDescription)"
+                    self.notice = "配置失败: \(error.localizedDescription)"
+                    self.log("[ERR] 智能续航配置失败: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// 保存并启用（可选同时重置学习曲线），校验提示走 `notice`。
+    func saveSmartRangeFromInput(resetLearning: Bool) {
+        let text = smartRangeAhInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            notice = "请先输入电池额定容量 (单位 Ah，如 57 或 140)"
+            return
+        }
+        guard let dah = parseSmartRangeAh(text) else {
+            notice = "容量格式无效，请输入数字 (如 57 或 57.5)"
+            return
+        }
+        guard dah >= MthClient.rangeCapacityMinDah && dah <= MthClient.rangeCapacityMaxDah else {
+            notice = "电池容量范围需在 10.0 ~ 250.0 Ah 之间"
+            return
+        }
+        applySmartRange(capacityDah: dah, resetLearning: resetLearning)
+    }
+
+    /// 只重置学习曲线：优先用车机回读的容量，其次用输入框里的值。
+    func resetSmartRangeLearning() {
+        let capDah: Int
+        if let rng = smartRange, rng.isEnabled {
+            capDah = rng.capacityDah
+        } else if let parsed = parseSmartRangeAh(smartRangeAhInput) {
+            capDah = parsed
+        } else {
+            notice = "请先点「查询状态」读取当前容量，或在输入框填入电池容量再重置学习数据"
+            return
+        }
+        applySmartRange(capacityDah: capDah, resetLearning: true)
+    }
+
+    /// 关闭智能续航并恢复原厂续航显示。
+    func disableSmartRange() {
+        applySmartRange(capacityDah: 0, resetLearning: false)
+    }
+
+    /// 把「Ah 输入框」里的文本解析成 0.1 Ah 整数；失败返回 nil（界面提示由视图处理）。
+    func parseSmartRangeAh(_ text: String) -> Int? {
+        let trimmed = text.replacingOccurrences(of: "Ah", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        guard let value = Double(trimmed), value.isFinite else { return nil }
+        return Int((value * 10).rounded())
+    }
+
+    static func ahText(_ deciAh: Int) -> String {
+        String(format: "%.1f Ah", Double(deciAh) / 10)
+    }
+
+    static func smartRangeSummary(_ st: MthClient.SmartRange) -> String {
+        let sensor: String
+        if st.isLiveCurrOk {
+            sensor = "BMS 实测总电流 (0x3E)"
+        } else if st.isProxyPV {
+            sensor = "功率÷实时总压 (P/V)"
+        } else if st.isLiveVoltOk {
+            sensor = "DIS 实时总压在线 (待骑行锁定电流源)"
+        } else {
+            sensor = "等待 DIS 实时电流/总压握手"
+        }
+        let temp = st.isTempValid
+            ? String(format: "%d°C (低温权重 %d%%)", st.ambientTempC, st.coldWeightPct)
+            : "未同步蓝牙天气 (ALL 综合通道)"
+        guard st.isEnabled else {
+            return String(format: "当前状态: 未启用 (使用原厂续航 %.1f km)\n采样通道: %@ | 环境温度: %@",
+                          Double(st.stockRangeDkm) / 10, sensor, temp)
+        }
+        var stage = st.stateLabel
+        if st.isCharging { stage += " · 充电中" }
+        var lines = [String]()
+        lines.append(String(format: "状态: 已启用 [%@] | 标称 %@ → 当前温区净可用 %@ (截止底线 %.2f%%)",
+                            stage, ahText(st.capacityDah), ahText(st.cEffDah), Double(st.reservePctX4) * 0.25))
+        lines.append(String(format: "预计满电: %.1f km | 当前智能续航: %.1f km (物理目标 %.1f km | 原厂 %.1f km)",
+                            Double(st.fullRangeDkm) / 10, Double(st.displayRangeDkm) / 10,
+                            Double(st.targetRangeDkm) / 10, Double(st.stockRangeDkm) / 10))
+        lines.append(String(format: "采样源: %@ | 温度: %@", sensor, temp))
+        lines.append(String(format: "学习成熟度: %.1f / 120.0 km | 累计智能续航里程: %u km (seq=%u)",
+                            Double(st.learnedMaturityDkm) / 10, st.lifetimeKm, st.seq))
+        return lines.joined(separator: "\n")
     }
 
     /// 只读浏览 `/data`（或子目录），同时刷新容量统计。

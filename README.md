@@ -1,10 +1,10 @@
 # MIOS Flasher · iOS（九号 TFT 2.5.15「米系」仪表固件 / 主题刷写器）
 
-把 Android 版 `miosflasher_v1.7.0.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
+把 Android 版 `miosflasher_v1.7.1.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
 
 > 只用于自己车辆仪表的固件升级与主题维护。刷机有风险，请确认 TFT 版本为 **2.5.15（0x025F）** 再操作。
 >
-> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.7.0 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
+> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.7.1 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
 
 ---
 
@@ -16,7 +16,7 @@
 | 车机 Wi-Fi 参数读取（SSID/密码/IP/端口） | ✅ | ✅ 通过 TFT(35) 寄存器 227/235/239/243 读取 |
 | 加入车机热点 | 代码内 Wi-Fi Direct 自动连接 | ⚠️ **需手动**：系统设置 → 无线局域网 → 选车机 SSID（iOS 禁止第三方 App 无授权加入热点；`NEHotspotConfiguration` 需要专属 entitlement，未签名 IPA 无法使用） |
 | 固件 OTA（TCP 16868） | ✅ | ✅ 同一 BEGIN/WRITE/CRC/RESET 流程、128 B 分块、批量 ack、断点续传 |
-| 主题管理（MTH1，TCP/UDP 16869） | ✅ | ✅ 同一 `MTH1` 报文、8 槽位、分页 LIST、CRC32 逐块校验；v1.6.5 起含 `/data` 容量统计、只读文件浏览、残留回收 |
+| 主题管理（MTH1，TCP/UDP 16869） | ✅ | ✅ 同一 `MTH1` 报文、8 槽位、分页 LIST、CRC32 逐块校验；v1.6.5 起含 `/data` 容量统计、只读文件浏览、残留回收，v1.7.1 起含智能续航 v2 容量锚定与学习诊断 |
 | 固件包校验（D2X5） | ✅ | ✅ 4 分区 + 4 个 .md5 + 尾部魔数 + xip/MMU/romfs 结构校验全保留 |
 | 内置资源 | APK assets | ⚠️ 仓库不分发第三方固件/主题二进制；本地仅有文件时 App 会启用内置选项并校验 SHA-256，否则使用本地导入 |
 
@@ -104,8 +104,8 @@ ack 帧 `cmd∈7..11`，`index` 即 status；`payload.u16le(1)` 是批量 ack �
 ### 3.4 主题（MTH1，TCP/UDP 16869）
 
 包 = `MTH1` magic + ver + op + slot + status + reqId + offset + length + crc + payload，TCP 额外加 4 B 小端长度前缀。
-op：`HELLO(1)` `LIST(2)` `BEGIN(16)` `DATA(17)` `COMMIT(18)` `ABORT(19)` `SELECT(32)` `DELETE(33)`，v1.6.5 新增 `FS_STAT(48)` `FS_LIST(49)` `FS_DELETE(50)`；响应 `op|0x80`。
-错误码：`2` 车速未归零、`3` 槽位已满、`6` 包非法、`7` 正在 OTA、`8` /data 空间不足（`offset` 回填剩余字节）、`9` 车机内存不足 —— 均为致命错误，直接中止；`1` 请求错误（如旧固件不认 48/49/50）、`4` 读写失败、`5` CRC 失败可重试。
+op：`HELLO(1)` `LIST(2)` `BEGIN(16)` `DATA(17)` `COMMIT(18)` `ABORT(19)` `SELECT(32)` `DELETE(33)`，v1.6.5 新增 `FS_STAT(48)` `FS_LIST(49)` `FS_DELETE(50)`，v1.7.1 新增 `RANGE_GET(64)` `RANGE_SET(65)`；响应 `op|0x80`。
+错误码：`2` 车速未归零、`3` 槽位已满、`6` 包非法、`7` 正在 OTA、`8` /data 空间不足（`offset` 回填剩余字节）、`9` 车机内存不足 —— 均为致命错误，直接中止；`1` 请求错误（如旧固件不认 48/49/50）、`4` 读写失败、`5` CRC 失败可重试；`1` 也是「本固件不支持该 op」的信号（64/65 据此判定）。
 
 `/data` 三件套布局（v1.6.5）：
 
@@ -118,6 +118,20 @@ FS_LIST  payload=C 字符串路径（须以 /data 开头），offset=起始条�
          条目 72 B：i32 大小 + isDir + tag + name[64]（. / .. 跳过）
 FS_DELETE payload=C 字符串路径；系统区需 slot=165；应答 i32le(12)=回收字节
 ```
+
+智能续航 v2 布局（v1.7.1，同一 16869 通道）：
+
+```
+RANGE_GET  slot/offset/length/crc 全 0；应答 payload 32 B（整包≥56 B）：
+           u16le(24)=标称容量 0.1Ah  26=state 27=flags 28=可用电量 mAh
+           u16le(30)=净可用 0.1Ah   32=预计满电 34=当前表显 36=物理目标 38=原厂续航
+           u16le(40)=学习成熟度 0.1km  s16le(42)=环境温度  u32le(44)=累计里程 km
+           u16le(48)=实时总压 0.01V   50=截止底线 0.25%  51=低温权重%  u32le(52)=seq
+           flags：1=采样源为 P/V 反推 2=温度有效 4=实时总压有效 8=实时电流有效 16=充电中
+RANGE_SET  slot=resetLearning?1:0，offset=容量 0.1Ah（0 = 关闭并恢复原厂），
+           length/crc=0；应答同 RANGE_GET；老固件回 status=1 时提示先刷本版固件
+```
+
 
 ---
 
@@ -182,13 +196,13 @@ swift test
 | 目录/切换报「MTH1 包头 应答异常」，删除报 `op=0x21 status=1` | 只走 TCP 且严格单帧校验（Android 的 `tcpExchangeWithReqId` 行为），流里插入一个残留包就整体失败；`DELETE` 只发 slot，offset/length/crc 全 0 → 车机回 `badRequest` | 通道改为 **UDP 优先、TCP 兜底**（对齐 `openSession(preferTcp=false)`）；收发按 `op\|0x80` + `reqId` 匹配，不匹配包丢弃后继续读（UDP 5 次尝试 / 750ms·4000ms，TCP 排空错位帧，帧长合法区间 24..1200）；`SELECT`/`DELETE` 带上 seq + crc |
 | 主题上传到 52.1%（196608/377384 B）后失败 | 无断点续传，任何一次丢包都前功尽弃 | 分片 CRC 重试 5 次、断链重连后从已确认偏移续传 6 次、重新对齐上传会话 2 次、整包 CRC 重传 2 次；COMMIT 期间断链抛「提交待确认」而**不盲发 ABORT**，提示刷新目录核对 |
 
-核心层现有 **48 项用例全绿**（其中 v1.6.5 新增 14 项：`/data` 三件套、`verified` 试跑位、切换应答丢失对账、status 8/9 文案与超时归类）。
+核心层现有 **60 项用例全绿**（v1.6.5 新增 14 项：`/data` 三件套、`verified` 试跑位、切换应答丢失对账、status 8/9 文案与超时归类；v1.7.1 新增 12 项：智能续航 v2 报文解析、负温、关闭态、老固件容错、容量范围校验、reset 位与 64/65 超时归类）。
 
 ---
 
-## 7. 同步上游更新（上游仓库已到 v1.7.0）
+## 7. 同步上游更新（上游仓库已到 v1.7.1）
 
-上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.7.0**：
+上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.7.1**：
 
 1. **拉新包**：`gh release download <tag> --repo ampm801031-ux/ninebot-tft-miui-firmware`，拿到新 APK 与新资产。
 2. **判协议是否变了**：`jadx -d src --no-res <apk>`，与上一版反编译结果比对
@@ -197,6 +211,25 @@ swift test
    （jadx 偶尔会把某些方法判为"Method not decompiled"，那是反编译失败不是改动，用 `--fallback` 或比对字面量/常量确认。）
 3. **换本地内置资源（可选）**：`unzip -p <apk> assets/xxx > App/Resources/xxx`，并更新 `AppModel.miosAsset` 的 `expectedSize` / `expectedSha256` 与界面版本文案。`App/Resources/*.bin|*.ntm` 已被 `.gitignore` 忽略，只留在本地，不要提交。
 4. **验证 + 云编译**：`swift test`（核心层）→ 推送 main → 等 macos-15 Actions 产出 **唯一一个未签名 IPA** 的 artifact（不签名、不发 tag、不发布 Release）。
+
+### v1.7.1 同步记录（2026-12-30）
+
+| 项目 | v1.7.0 | v1.7.1 |
+| --- | --- | --- |
+| `mios-tft.bin` | 4,156,779 B / `3bf0d754…` | **4,165,157 B / `d150fbf2…`**（整包 MD5 `c551f39b…`，四分区尺寸未变） |
+| `xiaomi_os.ntm` | 868,600 B / `6bfce2b6…` | **869,600 B / `d20ff38a…`**（同步「跳过开机动画」预烘焙） |
+| `eva_system01.ntm` | 473,620 B / `e80ea5e6…` | **474,428 B / `e4f666bf…`**（EVA 战术蜂窝，同步开机动画适配） |
+| `bmw_id8.ntm` / `ktm_track_big.ntm` / 原厂回滚包 | — | 未变 |
+| iOS 侧 | 1.7.0 build18 | **1.7.1 build19**：移植智能续航 v2（`RANGE_GET/RANGE_SET`）+ 卡片 ④ 面板，内置资源换新 |
+
+反编译比对（`jadx --no-res`，v1.7.0 ↔ v1.7.1）：`NinebotEncryption2`、`PairingKeyStore`、`VehicleBleClient`、`VehicleModelCatalog`、`WifiP2pHelper` 五个类字节一致；**`ThemeUploadClient` 有 212 行差异、`MainActivity` 949 行、`WifiTftOtaClient` 4 行**——这一版协议真的变了：
+
+1. **新增两个 op**：`MTH_OP_RANGE_GET=64`（0x40）读智能续航状态、`MTH_OP_RANGE_SET=65`（0x41）写标称容量；`RANGE_CAP_MIN_DAH=100` / `RANGE_CAP_MAX_DAH=2500`（10.0 ~ 250.0 Ah）。
+2. **`ThemeUploadClient`**：新增 `SmartRangeStatus`（16 个字段）与 `parseSmartRangePayload`；`CatalogSnapshot` 多带 `smartRange`，`queryCatalogWithFsStat` 在同一会话里再取一次 `RANGE_GET`，老固件 `status=1` 时置空；新增 `querySmartRange` / `configureSmartRange`；`rpcWithReqId` 的 flash 超时名单加入 64/65。
+3. **`WifiTftOtaClient`**：16869 连接超时由常量改成 `Math.min(timeoutMs, 2500)`（Android 这里误用了 `RANGE_CAP_MAX_DAH` 作上限，数值恰好都是 2500 ms，iOS 直接写 2500 ms 常量）。
+4. **`MainActivity`**：卡片 ④ 新增「智能续航 v2」面板（容量输入 + 保存/重置/关闭 + 状态诊断），保存时若容量变化且学习成熟度 ≥ 5 km 弹二次确认；另新增「跳过开机动画」开关与第 3 路「长按滚轮(1秒)」快捷键的界面（这两项属固件菜单，刷入固件即可，iOS 侧无需操作）。
+
+> v1.7.1 说明：智能续航 v2 由车机固件实现，刷入 v1.7.1 后才会回应 `0x40/0x41`；未刷固件时卡片 ④ 会提示「暂不支持」。写入容量后，内置 UI 与全部外置 `.ntm` 主题的续航显示都会由它接管；改容量会自动重置旧学习曲线，重置按钮则把先验电耗恢复到 460.0 mAh/km 重新学习。`xiaomi_os.ntm` 与 `eva_system01.ntm` 均已更新，更新前仍要先切回内置或删除旧槽位。
 
 ### v1.7.0 同步记录（2026-12-26）
 

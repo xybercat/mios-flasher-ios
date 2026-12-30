@@ -44,9 +44,9 @@ public enum MthHeader {
             && response.u32le(at: 8) == reqId
     }
 
-    /// COMMIT / SELECT / DELETE 以及 /data 文件系统三件套（STAT / LIST / DELETE）
-    /// 都touch Flash、可能耗时数秒：Android `MthSession.rpcWithReqId` 把
-    /// `18/32/33/48/49/50` 一并按 flash 超时处理（v1.6.5 起 20 s）。
+    /// COMMIT / SELECT / DELETE、/data 文件系统三件套（STAT / LIST / DELETE）以及
+    /// v1.7.1 的智能续航 RANGE_GET/RANGE_SET 都可能耗时数秒：Android
+    /// `MthSession.rpcWithReqId` 把 `18/32/33/48/49/50/64/65` 一并按 flash 超时处理。
     public static func isFlashOp(_ op: UInt8) -> Bool {
         let base = op & 0x7F
         switch base {
@@ -55,7 +55,9 @@ public enum MthHeader {
              MthClient.Op.delete.rawValue,
              MthClient.Op.fsStat.rawValue,
              MthClient.Op.fsList.rawValue,
-             MthClient.Op.fsDelete.rawValue:
+             MthClient.Op.fsDelete.rawValue,
+             MthClient.Op.rangeGet.rawValue,
+             MthClient.Op.rangeSet.rawValue:
             return true
         default:
             return false

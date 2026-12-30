@@ -14,6 +14,9 @@ public final class MthClient {
     public static let maxReconcileAttempts = 2   // 重新对齐上传会话
     public static let maxFullCrcAttempts = 2     // 整包 CRC 重试（整包重传）
     public static let maxCatalogAttempts = 3     // UDP 分页目录尝试次数
+    /// 智能续航 v2 标称容量范围（Android `RANGE_CAP_MIN_DAH` / `RANGE_CAP_MAX_DAH`，单位 0.1 Ah）。
+    public static let rangeCapacityMinDah = 100
+    public static let rangeCapacityMaxDah = 2500
 
     public enum Op: UInt8 {
         case hello = 1
@@ -28,6 +31,9 @@ public final class MthClient {
         case fsStat = 48
         case fsList = 49
         case fsDelete = 50
+        // v1.7.1 固件新增的「智能续航 v2」电池容量锚定（0x40 / 0x41）
+        case rangeGet = 64
+        case rangeSet = 65
     }
 
     /// `/data` 文件管理里的条目分类（Android `FS_TAG_*`）。
@@ -74,6 +80,46 @@ public final class MthClient {
         public let catalog: Catalog
         /// 旧固件不支持 FS_STAT 时为 `nil`。
         public let fsStat: FsStat?
+        /// v1.7.1 起：智能续航 v2 状态；老固件对 RANGE_GET 回 `badRequest` 时为 `nil`。
+        public let smartRange: SmartRange?
+
+        public init(catalog: Catalog, fsStat: FsStat?, smartRange: SmartRange? = nil) {
+            self.catalog = catalog
+            self.fsStat = fsStat
+            self.smartRange = smartRange
+        }
+    }
+
+    /// 智能续航 v2 状态（Android `SmartRangeStatus`，`RANGE_GET(64)` 应答 payload）。
+    /// 容量类字段单位均为 0.1（`capacityDah` = 0.1 Ah，`fullRangeDkm` = 0.1 km）。
+    public struct SmartRange: Equatable {
+        public let capacityDah: Int      // u16 @24 标称容量 0.1 Ah
+        public let state: Int            // u8  @26 0=未启用 1=收敛中 2=已收敛
+        public let flags: Int            // u8  @27
+        public let qEffMah: Int          // u16 @28 当前可用电量 mAh
+        public let cEffDah: Int          // u16 @30 当前温区净可用 0.1 Ah
+        public let fullRangeDkm: Int     // u16 @32 预计满电 0.1 km
+        public let displayRangeDkm: Int  // u16 @34 当前表显 0.1 km
+        public let targetRangeDkm: Int   // u16 @36 物理目标 0.1 km
+        public let stockRangeDkm: Int    // u16 @38 原厂续航 0.1 km
+        public let learnedMaturityDkm: Int // u16 @40 学习成熟度 0.1 km
+        public let ambientTempC: Int     // s16 @42 环境温度
+        public let lifetimeKm: UInt32    // u32 @44 累计智能续航里程
+        public let liveVoltCv: Int       // u16 @48 实时总压 0.01 V
+        public let reservePctX4: Int     // u8  @50 截止底线 0.25 %
+        public let coldWeightPct: Int    // u8  @51 低温可用容量权重 %
+        public let seq: UInt32           // u32 @52
+
+        public var isEnabled: Bool { capacityDah >= MthClient.rangeCapacityMinDah && state > 0 }
+        /// 采样源为 P/V 反推（无库仑计 / 电流不可用）。
+        public var isProxyPV: Bool { (flags & 1) != 0 }
+        public var isTempValid: Bool { (flags & 2) != 0 && ambientTempC > -1000 }
+        public var isLiveVoltOk: Bool { (flags & 4) != 0 }
+        public var isLiveCurrOk: Bool { (flags & 8) != 0 }
+        public var isCharging: Bool { (flags & 16) != 0 }
+        public var stateLabel: String {
+            state >= 2 ? "已收敛稳态" : "初始收敛中"
+        }
     }
 
     public struct FsStat {
@@ -256,7 +302,15 @@ public final class MthClient {
                 fsStat = nil   // 车机固件还没有 FS_STAT
             }
         }
-        return CatalogSnapshot(catalog: catalog, fsStat: fsStat)
+        var smartRange: MthClient.SmartRange?
+        if includeFsStat {
+            do {
+                smartRange = try smartRangeOnSession()
+            } catch let status as MthStatusError where status.mthStatus == .badRequest {
+                smartRange = nil   // 车机固件还没有 RANGE_GET
+            }
+        }
+        return CatalogSnapshot(catalog: catalog, fsStat: fsStat, smartRange: smartRange)
     }
 
     /// `/data` 容量统计；`cleanOrphans: true` 会在统计时顺手回收未引用的残留。
@@ -287,6 +341,61 @@ public final class MthClient {
                       orphanFiles: Int(response[47]),
                       reclaimedBytes: cleanOrphans ? Int(response.u32le(at: 12)) : 0,
                       reclaimedFiles: cleanOrphans ? Int(response[6]) : 0)
+    }
+
+    // MARK: - 智能续航 v2（v1.7.1 固件新增 RANGE_GET(64) / RANGE_SET(65)）
+
+    /// 读取智能续航状态；`nil` 表示固件不支持（`RANGE_GET` 回 `badRequest`）。
+    public func smartRange() throws -> SmartRange? {
+        do {
+            return try smartRangeOnSession()
+        } catch let status as MthStatusError where status.mthStatus == .badRequest {
+            return nil
+        }
+    }
+
+    private func smartRangeOnSession() throws -> SmartRange {
+        let response = try rpc(.rangeGet, slot: 0)
+        return try MthClient.parseSmartRange(response)
+    }
+
+    /// 写入标称电池容量（`0.1 Ah`，`0` = 关闭并恢复原厂续航）并在需要时重置学习曲线。
+    /// 容量范围 10.0 ~ 250.0 Ah，与 Android `configureSmartRange` 一致。
+    public func configureSmartRange(capacityDah: Int, resetLearning: Bool) throws -> SmartRange {
+        if capacityDah != 0 && (capacityDah < MthClient.rangeCapacityMinDah || capacityDah > MthClient.rangeCapacityMaxDah) {
+            throw NinebotError.validation("电池容量需在 10.0 ~ 250.0 Ah 之间")
+        }
+        do {
+            // Android：rpc(MTH_OP_RANGE_SET, resetLearning ? 1 : 0, capacityDeciAh, 0, 0, null)
+            let response = try rpc(.rangeSet, slot: resetLearning ? 1 : 0, offset: capacityDah)
+            return try MthClient.parseSmartRange(response)
+        } catch let status as MthStatusError where status.mthStatus == .badRequest {
+            throw NinebotError.transport("当前车机固件暂不支持智能续航 v2 接口 (0x40/0x41)，请先在卡片 ③ 升级至本版最新 mios-tft 固件")
+        }
+    }
+
+    static func parseSmartRange(_ response: [UInt8]) throws -> SmartRange {
+        guard response.count >= 56, Int(response.i32le(at: 16)) >= 32 else {
+            throw NinebotError.transport("智能续航状态返回长度异常 (\(response.count) B)")
+        }
+        let base = 24
+        let ambient = Int(Int16(bitPattern: UInt16(response[base + 18]) | (UInt16(response[base + 19]) << 8)))
+        return SmartRange(capacityDah: Int(response.u16le(at: base)),
+                          state: Int(response[base + 2]),
+                          flags: Int(response[base + 3]),
+                          qEffMah: Int(response.u16le(at: base + 4)),
+                          cEffDah: Int(response.u16le(at: base + 6)),
+                          fullRangeDkm: Int(response.u16le(at: base + 8)),
+                          displayRangeDkm: Int(response.u16le(at: base + 10)),
+                          targetRangeDkm: Int(response.u16le(at: base + 12)),
+                          stockRangeDkm: Int(response.u16le(at: base + 14)),
+                          learnedMaturityDkm: Int(response.u16le(at: base + 16)),
+                          ambientTempC: ambient,
+                          lifetimeKm: response.u32le(at: base + 20),
+                          liveVoltCv: Int(response.u16le(at: base + 24)),
+                          reservePctX4: Int(response[base + 26]),
+                          coldWeightPct: Int(response[base + 27]),
+                          seq: response.u32le(at: base + 28))
     }
 
     /// 只读浏览 `/data`（或子目录）：每页 4 条、最多 64 页，排序与 Android

@@ -574,7 +574,7 @@ struct OtaCard: View {
                 Text("· 刷写中保持仪表供电，切勿断电或远离热点")
                 Text("· 完成后仪表自动重启并校验 A/B 分区（30–60 秒）")
                 Text("· 回滚请选择「原厂 2.5.15 回滚包」，流程完全一致")
-                Text("· 本版支持 mios-tft v1.7.0：内置固件换新（电池总压/电流走 0x91→0x94 扩展读，车把自定义键短按/长按独立接管并开放 EXT 292..296），置顶「小米澎湃 OS · 光域」主题新增 SU7 Ultra 赛道测速弹射秒表；MTH1 协议未变，向后兼容旧固件")
+                Text("· 本版支持 mios-tft v1.7.1：新增「智能续航 v2」（卡片 ④ 写入 10.0~250.0 Ah 标称容量，长周期稳态电耗学习 + 冬夏温降解耦）、「跳过开机动画」掉电记忆开关、第 3 路「长按滚轮(1秒)」快捷键与自定义键上电防误触；同步更新小米 HyperOS 与 EVA 战术蜂窝主题")
             }
             .font(.system(size: 10))
             .foregroundColor(Palette.muted)
@@ -617,6 +617,12 @@ struct ThemeCard: View {
     @Binding var showThemePicker: Bool
     @State private var pendingDelete: MthClient.SlotInfo?
     @State private var pendingFsDelete: MthClient.FsEntry?
+    @State private var pendingRangeAction: RangeAction?
+
+    enum RangeAction: String, Identifiable {
+        case save, reset, disable
+        var id: String { rawValue }
+    }
 
     var body: some View {
         CardContainer(title: "④ 主题管理 (MTH1 / NTM1)",
@@ -733,6 +739,57 @@ struct ThemeCard: View {
                 .padding(.top, 4)
             }
 
+            // 智能续航 v2（v1.7.1 固件新增 RANGE_GET / RANGE_SET）
+            VStack(alignment: .leading, spacing: 6) {
+                Text("🔋 智能续航 v2 (电池安时锚定 · 长期稳态电耗与冬夏温降解耦)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Palette.text)
+                Text("填写电池额定容量 (10.0 ~ 250.0 Ah，如 57 或 140) 保存后，内置 UI 与全部 .ntm 主题自动切换为智能续航。")
+                    .font(.system(size: 10))
+                    .foregroundColor(Palette.muted)
+                HStack(spacing: 8) {
+                    TextField("电池容量 Ah (如 57)", text: $model.smartRangeAhInput)
+                        .keyboardType(.decimalPad)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .disabled(model.smartRangeBusy)
+                    ActionButton(title: model.smartRangeBusy ? "写入中..." : "保存并启用",
+                                 icon: "bolt.batteryblock", color: Palette.green,
+                                 filled: true, disabled: model.themeBusy || model.smartRangeBusy) {
+                        guard let dah = model.parseSmartRangeAh(model.smartRangeAhInput) else {
+                            model.saveSmartRangeFromInput(resetLearning: false)
+                            return
+                        }
+                        if let cur = model.smartRange, cur.isEnabled,
+                           cur.capacityDah != dah, cur.learnedMaturityDkm >= 50 {
+                            pendingRangeAction = .save
+                        } else {
+                            model.saveSmartRangeFromInput(resetLearning: false)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    ActionButton(title: "重置学习数据", icon: "arrow.counterclockwise", color: Palette.amber,
+                                 disabled: model.themeBusy || model.smartRangeBusy) {
+                        pendingRangeAction = .reset
+                    }
+                    ActionButton(title: "关闭 (恢复原厂)", icon: "xmark.circle",
+                                 disabled: model.themeBusy || model.smartRangeBusy) {
+                        pendingRangeAction = .disable
+                    }
+                    ActionButton(title: "查询状态", icon: "gauge",
+                                 disabled: model.themeBusy || model.smartRangeBusy) {
+                        model.refreshSmartRange()
+                    }
+                }
+                Text(model.smartRangeStage)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.top, 4)
+
             if !model.fsEntries.isEmpty {
                 VStack(spacing: 4) {
                     HStack {
@@ -798,7 +855,7 @@ struct ThemeCard: View {
                 }
             }
 
-            Text("· v1.7.0 已内置 小米 HyperOS（置顶，新版含赛道测速）/ EVA / BMW iDrive 8 / KTM 四套主题；旧槽位不会自动覆盖，更新前请先切回内置或删除旧槽位")
+            Text("· v1.7.1 已内置 小米 HyperOS（置顶）/ EVA 战术蜂窝 / BMW iDrive 8 / KTM 四套主题；智能续航 v2 需先刷入 v1.7.1 固件；旧槽位不会自动覆盖，更新前请先切回内置或删除旧槽位")
                 .font(.system(size: 10))
                 .foregroundColor(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -822,6 +879,42 @@ struct ThemeCard: View {
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
+        }
+        .confirmationDialog("确认修改电池容量", isPresented: Binding(get: { pendingRangeAction == .save },
+                                                              set: { if !$0 { pendingRangeAction = nil } }),
+                            titleVisibility: .visible) {
+            Button("确定修改") {
+                model.saveSmartRangeFromInput(resetLearning: false)
+                pendingRangeAction = nil
+            }
+            Button("取消", role: .cancel) { pendingRangeAction = nil }
+        } message: {
+            Text(String(format: "当前车机已按 %@ 累计学习 %.1f km。修改电池容量为 %@ 后将按新容量重新收敛，确定继续吗？",
+                        AppModel.ahText(model.smartRange?.capacityDah ?? 0),
+                        Double(model.smartRange?.learnedMaturityDkm ?? 0) / 10,
+                        AppModel.ahText(model.parseSmartRangeAh(model.smartRangeAhInput) ?? 0)))
+        }
+        .confirmationDialog("重置智能续航学习数据", isPresented: Binding(get: { pendingRangeAction == .reset },
+                                                                  set: { if !$0 { pendingRangeAction = nil } }),
+                            titleVisibility: .visible) {
+            Button("确定重置", role: .destructive) {
+                model.resetSmartRangeLearning()
+                pendingRangeAction = nil
+            }
+            Button("取消", role: .cancel) { pendingRangeAction = nil }
+        } message: {
+            Text("确定重置该电池的长期电耗与冬夏温区学习记录吗？重置后将恢复初始先验电耗（460.0 mAh/km）重新学习。")
+        }
+        .confirmationDialog("恢复车机原厂续航", isPresented: Binding(get: { pendingRangeAction == .disable },
+                                                                set: { if !$0 { pendingRangeAction = nil } }),
+                            titleVisibility: .visible) {
+            Button("恢复原厂", role: .destructive) {
+                model.disableSmartRange()
+                pendingRangeAction = nil
+            }
+            Button("取消", role: .cancel) { pendingRangeAction = nil }
+        } message: {
+            Text("确定关闭智能续航并恢复车机原厂续航显示吗？")
         }
         .confirmationDialog("从 /data 删除 \(pendingFsDelete?.fullPath ?? "")？",
                             isPresented: Binding(get: { pendingFsDelete != nil },

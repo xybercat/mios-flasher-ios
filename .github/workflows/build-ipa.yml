@@ -17,20 +17,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Fetch bundled MIOS assets from upstream v1.7.0
+      - name: Fetch bundled MIOS assets from upstream v1.7.1
         run: |
           set -euo pipefail
           mkdir -p App/Resources
-          curl -fsSL -o /tmp/miosflasher_v1.7.0.apk \
-            https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/download/v1.7.0/miosflasher_v1.7.0.apk
-          unzip -j -o /tmp/miosflasher_v1.7.0.apk 'assets/*' -d App/Resources
+          curl -fsSL -o /tmp/miosflasher_v1.7.1.apk \
+            https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/download/v1.7.1/miosflasher_v1.7.1.apk
+          unzip -j -o /tmp/miosflasher_v1.7.1.apk 'assets/*' -d App/Resources
           cat > /tmp/asset.sha256 <<'SUMS'
-          3bf0d7548cee21c1129e62ce8e591570edc0dcaecdfad8f0909a10778386fded  App/Resources/mios-tft.bin
+          d150fbf27ffccf94c002f0da34424456d1d4e997369b519f3092e631f6bf8eef  App/Resources/mios-tft.bin
           5e1ad2ce64c94f03183f2679c8ab5abc6c83dca2040d34332291b1be55db0a6a  App/Resources/Stock_TFT_2.5.15_FullAB_Rollback.bin
-          e80ea5e6d96458d6ef809e499b2cd52168902905ed93574c370896fc480f5860  App/Resources/eva_system01.ntm
+          e4f666bf547a337b6cd5f41b49931e2565b7b68d234b0590ca296d9dee9ba2ae  App/Resources/eva_system01.ntm
           ba476951b4cdb0fc5dbadf4d528b89354e91f66129dd672a3a47207de6c5fc71  App/Resources/bmw_id8.ntm
           422d723a6f079c358e5a325cbe1919559d1780c13b4090e8a6d898f03e87c565  App/Resources/ktm_track_big.ntm
-          6bfce2b6486d51de5bfbf761a129de78b257e4d16bc8621b65090e365d2e3868  App/Resources/xiaomi_os.ntm
+          d20ff38a8a3e098bbc0066a6718031218421d859d4eeade8c3e95005c401bf05  App/Resources/xiaomi_os.ntm
           SUMS
           sha256sum -c /tmp/asset.sha256
           ls -lh App/Resources

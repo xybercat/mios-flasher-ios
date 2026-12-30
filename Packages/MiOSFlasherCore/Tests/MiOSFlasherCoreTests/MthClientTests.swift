@@ -87,6 +87,8 @@ final class FakeRpcChannel: RpcChannel {
         case .select:
             activeSlot = slot
             return response(op: op, slot: slot, status: 0, reqId: reqId, offset: 0, length: 0, crc: catalogSeq, body: [])
+        case .rangeGet, .rangeSet:
+            return response(op: op, slot: slot, status: MthStatus.badRequest.rawValue, reqId: reqId, offset: 0, length: 0, crc: 0, body: [])
         case .delete, .abort, .fsStat, .fsList, .fsDelete, .none:
             return response(op: op, slot: slot, status: 0, reqId: reqId, offset: 0, length: 0, crc: 0, body: [])
         }

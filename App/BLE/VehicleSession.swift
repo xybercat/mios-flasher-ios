@@ -849,6 +849,8 @@ extension MthClient.Op {
         case .fsStat: return "FS_STAT"
         case .fsList: return "FS_LIST"
         case .fsDelete: return "FS_DELETE"
+        case .rangeGet: return "RANGE_GET"
+        case .rangeSet: return "RANGE_SET"
         }
     }
 }

@@ -325,6 +325,8 @@ private final class ScriptedChannel: RpcChannel {
                 return header(op: op, slot: slot, status: fsDeleteStatus, reqId: reqId)
             }
             return header(op: op, slot: slot, status: 0, reqId: reqId, offset: freedBytes)
+        case .rangeGet, .rangeSet:
+            return header(op: op, slot: slot, status: MthStatus.badRequest.rawValue, reqId: reqId)
         case .delete, .abort, .begin, .data, .commit, .none:
             return header(op: op, slot: slot, status: 0, reqId: reqId)
         }
